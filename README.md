@@ -28,6 +28,8 @@ A log is written to `SpideyMod.log` next to the game exe when `[General] Log=1`.
 | Controller | `[Controller]`, `[ControllerMapping]` | XInput pads (Xbox; PlayStation via Steam Input/DS4Windows): stick, D-pad, ini button mapping, menu/intro Enter/Esc stand-ins, rumble incl. optional hit rumble |
 | Camera | `[Camera]` | Mouse and right-stick orbit camera with sensitivity, invert, smoothing and auto-recenter |
 | Display | `[Display]` | Extra resolutions (incl. widescreen/1440p+) in the in-game video menu and Hor+ widescreen FOV with matching object culling; pre-game menus at the saved resolution, kept 4:3 and centred on wide screens with a widescreen background |
+| AltTab | (always on) | Alt+Tab and Lossless Scaling frame generation work: restores lost DirectDraw surfaces instead of exiting, keeps textures as managed textures so they survive, and keeps keyboard/mouse input working while the game or Lossless Scaling is in front |
+| ErrorLog | (always on) | Logs the game's own graphics/input error reports and window focus changes to `SpideyMod.log` |
 
 While an XInput pad is connected, its buttons come from `[ControllerMapping]`, not from the in-game
 Controller Config screen. Without an XInput pad the game's original DirectInput handling is used.

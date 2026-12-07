@@ -2,6 +2,16 @@
 
 // Each feature lives in its own module with Install()/Uninstall().
 // Install() returns false (and logs why) if the module could not hook safely.
+// Logs the game's own graphics/input error reports and window focus changes (always on).
+namespace errorlog {
+bool Install();
+}
+
+// Restores lost DirectDraw surfaces so Alt+Tab does not close the game (always on).
+namespace alttab {
+bool Install();
+}
+
 namespace hooktest {
 bool Install();
 void Uninstall();

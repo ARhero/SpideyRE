@@ -46,6 +46,9 @@ void Startup() {
     }
     g_mhInit = true;
 
+    LOG("Module ErrorLog: %s", errorlog::Install() ? "installed" : "FAILED");
+    LOG("Module AltTab: %s", alttab::Install() ? "installed" : "FAILED");
+
     if (g_config.hookTestEnabled) {
         LOG("Module HookTest: %s", hooktest::Install() ? "installed" : "FAILED");
     } else {
