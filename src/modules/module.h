@@ -25,3 +25,10 @@ namespace display {
 bool Install(const std::string& iniPath);
 void Uninstall();
 }
+
+// Widescreen front end (installed by display).
+namespace widemenu {
+bool Install(const std::string& iniPath);
+void Uninstall();
+bool InShell();
+}

@@ -27,11 +27,22 @@ A log is written to `SpideyMod.log` next to the game exe when `[General] Log=1`.
 | HookTest | `[HookTest]` | Smoke test: hooks `PCGfx_EndScene` (0x506160) and logs frame timing |
 | Controller | `[Controller]`, `[ControllerMapping]` | XInput pads (Xbox; PlayStation via Steam Input/DS4Windows): stick, D-pad, ini button mapping, menu/intro Enter/Esc stand-ins, rumble incl. optional hit rumble |
 | Camera | `[Camera]` | Mouse and right-stick orbit camera with sensitivity, invert, smoothing and auto-recenter |
-| Display | `[Display]` | Extra resolutions (incl. widescreen/1440p+) in the in-game video menu and Hor+ widescreen FOV with matching object culling |
+| Display | `[Display]` | Extra resolutions (incl. widescreen/1440p+) in the in-game video menu and Hor+ widescreen FOV with matching object culling; pre-game menus at the saved resolution, kept 4:3 and centred on wide screens with a widescreen background |
 
 While an XInput pad is connected, its buttons come from `[ControllerMapping]`, not from the in-game
 Controller Config screen. Without an XInput pad the game's original DirectInput handling is used.
 
+## Widescreen menu background
+
+The menu background picture is not shipped (it is derived from game art). To make it, set
+`DumpMenuBackground=1`, open the Options menu once (saves `SpideyMod\menubg_dump_0.bmp`), then run
+
+```powershell
+node tools\make_menu_bg.mjs <game>\SpideyMod\menubg_dump_0.bmp 2560 1440 <game>\SpideyMod\menu_bg.bmp
+```
+
+Without the file the game's own background is stretched to the screen width.
+
 ## Uninstall
 
-Delete `dinput8.dll`, `dinput8.pdb`, `SpideyMod.ini` and `SpideyMod.log` from the game folder.
+Delete `dinput8.dll`, `dinput8.pdb`, `SpideyMod.ini`, `SpideyMod.log` and the `SpideyMod` folder from the game folder.

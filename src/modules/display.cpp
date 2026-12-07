@@ -196,7 +196,9 @@ HRESULT WINAPI Hook_EnumModes(LPDDSURFACEDESC2 desc, void* context) {
 void __cdecl Hook_RenderSetup(void* a, uint16_t* viewport, void* c) {
     const float aspect = DisplayAspect();
     g_fApplied = 1.0f;
-    if (!S.widescreen || aspect <= 0.0f || !viewport || std::fabs(aspect - 4.0f / 3.0f) < 0.01f) {
+    // In the front end the menu is laid out in a 4:3 area (widemenu), so keep the original view.
+    if (!S.widescreen || aspect <= 0.0f || !viewport || std::fabs(aspect - 4.0f / 3.0f) < 0.01f ||
+        widemenu::InShell()) {
         game::Ref<int32_t>(kPixelAspectX) = 0x1000;
         g_origRenderSetup(a, viewport, c);
         return;
@@ -224,6 +226,7 @@ void __cdecl Hook_RenderSetup(void* a, uint16_t* viewport, void* c) {
 void* __fastcall Hook_D3DMatrix(void* self, void* edx, float m00, float m01, float m02, float m03, float m10,
                                 float m11, float m12, float m13, float m20, float m21, float m22, float m23,
                                 float m30, float m31, float m32, float m33) {
+    // In the front end g_fApplied is 1: the 3D keeps the 4:3 shape and widemenu squeezes it into 4:3.
     if (S.widescreen && reinterpret_cast<uintptr_t>(_ReturnAddress()) == kProjectionCallRet) {
         const float aspect = DisplayAspect();
         // m20/m21 are the viewport centre (x + w/2, y + h/2); the game's viewport starts at 0,0.
@@ -293,9 +296,10 @@ bool Install(const std::string& iniPath) {
                       reinterpret_cast<void*>(&Hook_SetDisplayOptions),
                       reinterpret_cast<void**>(&g_origSetDisplayOptions), "DXINIT_SetDisplayOptions");
     }
+    ok &= widemenu::Install(iniPath);
     return ok;
 }
 
-void Uninstall() {}
+void Uninstall() { widemenu::Uninstall(); }
 
 }  // namespace display
