@@ -45,9 +45,30 @@ constexpr uintptr_t kPixelAspectX = 0x00654F58;   // i32, 0x1000 = 1.0 (vertical
 constexpr size_t kViewportZoom = 6;               // SViewport: u16 index of Zoom (+0xC)
 constexpr uintptr_t kDxResX = 0x006B78E4;
 constexpr uintptr_t kDxResY = 0x006B78E8;
+// Front end: WinMain (0x515980) loads the saved settings, then forces gDxRes/gGameRes to 640x480 and
+// calls DXINIT_Init (0x4FDE90, cdecl(hwnd, hinst, int)). The saved resolution (0x2E096F8/0x2E0970C,
+// read from the settings file) is only applied by DXINIT_SetDisplayOptions after the shell, when a
+// level starts; returning to the shell later keeps it. MenuResolution applies it before DXINIT_Init.
+constexpr uintptr_t kDxInit = 0x004FDE90;
+constexpr uintptr_t kGameResX = 0x00568154;
+constexpr uintptr_t kGameResY = 0x00568158;
+constexpr uintptr_t kSavedResX = 0x02E096F8;
+constexpr uintptr_t kSavedResY = 0x02E0970C;
 
 const uint8_t kEnumModesPrologue[] = {0x53, 0x8B, 0x5C, 0x24, 0x0C, 0x55, 0x56, 0x57};
 const uint8_t kRenderSetupPrologue[] = {0xA1, 0xA4, 0xCF, 0x65, 0x00, 0x81, 0xEC, 0xC0, 0x00, 0x00, 0x00};
+const uint8_t kDxInitPrologue[] = {0x53, 0x55, 0x8B, 0x6C, 0x24, 0x14, 0x56, 0x8B, 0x74, 0x24, 0x10};
+constexpr uintptr_t kSavedBpp = 0x02E098E4;
+// The shell itself (Shell_DoShell 0x4A1A80) switches to 640x480x16 on entry, then sets the mouse
+// bounds (0,0,608,448) and position (304,224) with immediates. The shell draws in a 512x240 virtual
+// space scaled to gDxRes, so it works at any resolution.
+constexpr uintptr_t kSetDisplayOptions = 0x00500250;  // cdecl(w, h, bpp, ?, ?)
+constexpr uintptr_t kShellSetDisplayRet = 0x004A1AB6;
+constexpr uintptr_t kShellMouseMaxY = 0x004A1AB7;  // push imm32 operands
+constexpr uintptr_t kShellMouseMaxX = 0x004A1ABC;
+constexpr uintptr_t kShellMousePosY = 0x004A1ACA;
+constexpr uintptr_t kShellMousePosX = 0x004A1ACF;
+const uint8_t kSetDisplayOptionsPrologue[] = {0x8B, 0x0D, 0xE4, 0x78, 0x6B, 0x00, 0xA1, 0x60, 0x2D, 0x56, 0x00};
 const uint8_t kD3DMatrixPrologue[] = {0x8B, 0x54, 0x24, 0x08, 0x8B, 0xC1, 0x8B, 0x4C, 0x24, 0x04};
 
 constexpr int kMaxModes = 64;
@@ -57,6 +78,7 @@ constexpr size_t kOffFlags = 0x1F04;
 struct Settings {
     bool extraResolutions = true;
     bool widescreen = true;
+    bool menuResolution = true;
     float aspect = 0.0f;  // 0 = auto (the game's current resolution)
     int minWidth = 640;
     bool log = true;
@@ -79,6 +101,7 @@ void LoadSettings(const std::string& iniPath) {
     S.widescreen = GetPrivateProfileIntA("Display", "WidescreenFOV", 1, ini) != 0;
     GetPrivateProfileStringA("Display", "AspectRatio", "auto", buf, sizeof(buf), ini);
     S.aspect = ParseAspect(buf);
+    S.menuResolution = GetPrivateProfileIntA("Display", "MenuResolution", 1, ini) != 0;
     S.minWidth = static_cast<int>(GetPrivateProfileIntA("Display", "MinWidth", 640, ini));
     S.log = GetPrivateProfileIntA("Display", "Log", 1, ini) != 0;
 }
@@ -105,6 +128,49 @@ using D3DMatrixFn = void*(__fastcall*)(void*, void*, float, float, float, float,
 EnumModesFn g_origEnum = nullptr;
 RenderSetupFn g_origRenderSetup = nullptr;
 D3DMatrixFn g_origMatrix = nullptr;
+using DxInitFn = int(__cdecl*)(void*, void*, int);
+DxInitFn g_origDxInit = nullptr;
+using SetDisplayOptionsFn = int(__cdecl*)(uint32_t, uint32_t, uint32_t, int32_t, int32_t);
+SetDisplayOptionsFn g_origSetDisplayOptions = nullptr;
+
+void PatchImm32(uintptr_t addr, int32_t value) {
+    DWORD old;
+    if (VirtualProtect(reinterpret_cast<void*>(addr), 4, PAGE_EXECUTE_READWRITE, &old)) {
+        *reinterpret_cast<int32_t*>(addr) = value;
+        VirtualProtect(reinterpret_cast<void*>(addr), 4, old, &old);
+        FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(addr), 4);
+    }
+}
+
+int __cdecl Hook_SetDisplayOptions(uint32_t w, uint32_t h, uint32_t bpp, int32_t a, int32_t b) {
+    const bool fromShell = reinterpret_cast<uintptr_t>(_ReturnAddress()) == kShellSetDisplayRet;
+    if (fromShell && S.menuResolution) {
+        const int sw = game::Ref<int32_t>(kSavedResX), sh = game::Ref<int32_t>(kSavedResY);
+        const int sb = game::Ref<int32_t>(kSavedBpp);
+        if (sw >= 512 && sh >= 384 && sw <= 16384 && sh <= 16384) {
+            w = sw;
+            h = sh;
+            if (sb == 16 || sb == 32) bpp = sb;
+        }
+    }
+    if (S.log)
+        LOG("Display: SetDisplayOptions(%u, %u, %u, %d, %d) from %p, current %dx%d", w, h, bpp, a, b, _ReturnAddress(),
+        game::Ref<int32_t>(kDxResX), game::Ref<int32_t>(kDxResY));
+    const int r = g_origSetDisplayOptions(w, h, bpp, a, b);
+    if (fromShell && S.menuResolution) {
+        // Mouse bounds/position the shell sets next, for the mode actually set.
+        const int dw = game::Ref<int32_t>(kDxResX), dh = game::Ref<int32_t>(kDxResY);
+        PatchImm32(kShellMouseMaxX, dw - 32);
+        PatchImm32(kShellMouseMaxY, dh - 32);
+        PatchImm32(kShellMousePosX, (dw - 32) / 2);
+        PatchImm32(kShellMousePosY, (dh - 32) / 2);
+    }
+    if (S.log)
+        LOG("Display: SetDisplayOptions -> %d, now %dx%d (game %dx%d)", r, game::Ref<int32_t>(kDxResX),
+        game::Ref<int32_t>(kDxResY), game::Ref<int32_t>(kGameResX), game::Ref<int32_t>(kGameResY));
+    return r;
+}
+
 int g_added = 0;
 float g_loggedAspect = -1.0f;
 float g_fApplied = 1.0f;  // horizontal factor applied to the current M3d_RenderSetup call
@@ -172,6 +238,19 @@ void* __fastcall Hook_D3DMatrix(void* self, void* edx, float m00, float m01, flo
     return g_origMatrix(self, edx, m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33);
 }
 
+int __cdecl Hook_DxInit(void* hwnd, void* hinst, int flags) {
+    const int w = game::Ref<int32_t>(kSavedResX), h = game::Ref<int32_t>(kSavedResY);
+    if (w >= 512 && h >= 384 && w <= 16384 && h <= 16384 &&
+        (w != game::Ref<int32_t>(kDxResX) || h != game::Ref<int32_t>(kDxResY))) {
+        game::Ref<int32_t>(kDxResX) = w;
+        game::Ref<int32_t>(kDxResY) = h;
+        game::Ref<int32_t>(kGameResX) = w;
+        game::Ref<int32_t>(kGameResY) = h;
+        if (S.log) LOG("Display: front end starts at the saved resolution %dx%d", w, h);
+    }
+    return g_origDxInit(hwnd, hinst, flags);
+}
+
 bool HookOne(uintptr_t addr, const uint8_t* prologue, size_t len, void* detour, void** orig, const char* name) {
     if (!game::CheckBytes(addr, prologue, len)) {
         LOG("Display: %s prologue mismatch at 0x%08X; not hooking", name, static_cast<unsigned>(addr));
@@ -205,6 +284,14 @@ bool Install(const std::string& iniPath) {
         ok &= HookOne(kD3DMatrix, kD3DMatrixPrologue, sizeof(kD3DMatrixPrologue),
                       reinterpret_cast<void*>(&Hook_D3DMatrix), reinterpret_cast<void**>(&g_origMatrix),
                       "D3D projection matrix");
+    }
+    if (S.menuResolution)
+        ok &= HookOne(kDxInit, kDxInitPrologue, sizeof(kDxInitPrologue), reinterpret_cast<void*>(&Hook_DxInit),
+                      reinterpret_cast<void**>(&g_origDxInit), "DXINIT_Init");
+    if (S.log || S.menuResolution) {
+        ok &= HookOne(kSetDisplayOptions, kSetDisplayOptionsPrologue, sizeof(kSetDisplayOptionsPrologue),
+                      reinterpret_cast<void*>(&Hook_SetDisplayOptions),
+                      reinterpret_cast<void**>(&g_origSetDisplayOptions), "DXINIT_SetDisplayOptions");
     }
     return ok;
 }
