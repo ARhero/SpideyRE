@@ -20,3 +20,8 @@ namespace camera {
 bool Install(const std::string& iniPath);
 void Uninstall();
 }
+
+namespace display {
+bool Install(const std::string& iniPath);
+void Uninstall();
+}

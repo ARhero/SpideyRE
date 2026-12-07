@@ -12,7 +12,7 @@
 #include "modules/module.h"
 
 #ifndef SPIDEYMOD_VERSION
-#define SPIDEYMOD_VERSION "0.3.0"
+#define SPIDEYMOD_VERSION "0.4.0"
 #endif
 
 namespace {
@@ -63,10 +63,17 @@ void Startup() {
     } else {
         LOG("Module Camera: disabled in ini");
     }
+
+    if (g_config.displayEnabled) {
+        LOG("Module Display: %s", display::Install(dir + "\\SpideyMod.ini") ? "installed" : "FAILED");
+    } else {
+        LOG("Module Display: disabled in ini");
+    }
 }
 
 void Shutdown() {
     if (g_mhInit) {
+        display::Uninstall();
         camera::Uninstall();
         controller::Uninstall();
         hooktest::Uninstall();

@@ -27,6 +27,7 @@ A log is written to `SpideyMod.log` next to the game exe when `[General] Log=1`.
 | HookTest | `[HookTest]` | Smoke test: hooks `PCGfx_EndScene` (0x506160) and logs frame timing |
 | Controller | `[Controller]`, `[ControllerMapping]` | XInput pads (Xbox; PlayStation via Steam Input/DS4Windows): stick, D-pad, ini button mapping, menu/intro Enter/Esc stand-ins, rumble incl. optional hit rumble |
 | Camera | `[Camera]` | Mouse and right-stick orbit camera with sensitivity, invert, smoothing and auto-recenter |
+| Display | `[Display]` | Extra resolutions (incl. widescreen/1440p+) in the in-game video menu and Hor+ widescreen FOV with matching object culling |
 
 While an XInput pad is connected, its buttons come from `[ControllerMapping]`, not from the in-game
 Controller Config screen. Without an XInput pad the game's original DirectInput handling is used.

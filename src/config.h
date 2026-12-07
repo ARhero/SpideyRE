@@ -19,6 +19,9 @@ struct Config {
     // [Camera]  mouse / right-stick orbit camera; detailed settings read by the module
     bool cameraEnabled = true;
 
+    // [Display]  extra resolutions + widescreen FOV; detailed settings read by the module
+    bool displayEnabled = true;
+
     void Load(const std::string& iniPath);
 };
 

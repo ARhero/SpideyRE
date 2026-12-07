@@ -24,4 +24,5 @@ void Config::Load(const std::string& iniPath) {
 
     controllerEnabled = ReadBool("Controller", "Enabled", controllerEnabled, ini);
     cameraEnabled = ReadBool("Camera", "Enabled", cameraEnabled, ini);
+    displayEnabled = ReadBool("Display", "Enabled", displayEnabled, ini);
 }
