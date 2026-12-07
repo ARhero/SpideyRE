@@ -1,0 +1,31 @@
+# SpideyMod
+
+A hook DLL for the PC port of Spider-Man (2000, Neversoft/Activision), retail v1.0 build
+(`SpideyPC.exe`, PE timestamp `0x3B7A3167`). It is loaded as a `dinput8.dll` proxy placed next to
+`SpideyPC.exe` and forwards `DirectInput8Create` to the real system DLL.
+
+This repository contains only our own code. It does **not** contain or redistribute any game files.
+
+## Build
+
+Requirements: Visual Studio 2022 (MSVC x86 toolset, Windows SDK), CMake ≥ 3.24, Git (MinHook is
+fetched at configure time from github.com/TsudaKageyu/minhook, tag v1.3.4).
+
+```powershell
+.\build.ps1             # Release build, copies dinput8.dll (+ default SpideyMod.ini if missing) into C:\SpideyRE\game-work
+.\build.ps1 -NoDeploy   # build only
+.\build.ps1 -ForceIni   # also overwrite the game folder's SpideyMod.ini with the default
+```
+
+## Configuration
+
+`SpideyMod.ini` next to the game exe. Every feature module has its own section and `Enabled` switch.
+A log is written to `SpideyMod.log` next to the game exe when `[General] Log=1`.
+
+| Module | Section | Status |
+|---|---|---|
+| HookTest | `[HookTest]` | Smoke test: hooks `PCGfx_EndScene` (0x506160) and logs frame timing |
+
+## Uninstall
+
+Delete `dinput8.dll`, `dinput8.pdb`, `SpideyMod.ini` and `SpideyMod.log` from the game folder.

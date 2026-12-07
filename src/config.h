@@ -1,0 +1,19 @@
+#pragma once
+
+#include <string>
+
+// All settings come from SpideyMod.ini next to the game exe.
+// Each feature module has its own [Section] with an Enabled switch.
+struct Config {
+    // [General]
+    bool logEnabled = true;
+
+    // [HookTest]  first-build smoke test: hooks PCGfx_EndScene and logs frames
+    bool hookTestEnabled = true;
+    int hookTestLogFirstCalls = 5;      // log this many individual calls
+    int hookTestSummaryEveryFrames = 600;  // then a timing summary every N frames (0 = off)
+
+    void Load(const std::string& iniPath);
+};
+
+extern Config g_config;

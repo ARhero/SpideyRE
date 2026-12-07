@@ -1,0 +1,82 @@
+// SpideyMod: hook DLL for Spider-Man (2000) PC, loaded as a dinput8.dll proxy.
+
+#include <windows.h>
+
+#include <MinHook.h>
+
+#include <string>
+
+#include "config.h"
+#include "game.h"
+#include "log.h"
+#include "modules/module.h"
+
+#ifndef SPIDEYMOD_VERSION
+#define SPIDEYMOD_VERSION "0.1.0"
+#endif
+
+namespace {
+bool g_mhInit = false;
+
+std::string GameDir() {
+    char path[MAX_PATH];
+    DWORD n = GetModuleFileNameA(nullptr, path, MAX_PATH);
+    std::string s(path, n);
+    size_t slash = s.find_last_of("\\/");
+    return slash == std::string::npos ? std::string(".") : s.substr(0, slash);
+}
+
+void Startup() {
+    const std::string dir = GameDir();
+    g_config.Load(dir + "\\SpideyMod.ini");
+    if (g_config.logEnabled) logx::Open((dir + "\\SpideyMod.log").c_str());
+    LOG("SpideyMod %s loaded (built %s %s). Game dir: %s", SPIDEYMOD_VERSION, __DATE__, __TIME__, dir.c_str());
+
+    if (!game::IsSupportedExe()) {
+        LOG("Unsupported SpideyPC.exe (expected base 0x400000 and timestamp 0x%08X). No hooks installed.",
+            game::kExpectedTimestamp);
+        return;
+    }
+    LOG("Exe check passed (retail v1.0 build).");
+
+    MH_STATUS st = MH_Initialize();
+    if (st != MH_OK) {
+        LOG("MH_Initialize failed: %s", MH_StatusToString(st));
+        return;
+    }
+    g_mhInit = true;
+
+    if (g_config.hookTestEnabled) {
+        LOG("Module HookTest: %s", hooktest::Install() ? "installed" : "FAILED");
+    } else {
+        LOG("Module HookTest: disabled in ini");
+    }
+}
+
+void Shutdown() {
+    if (g_mhInit) {
+        hooktest::Uninstall();
+        MH_Uninitialize();
+    }
+    LOG("SpideyMod unloading.");
+    logx::Close();
+}
+}  // namespace
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+    switch (reason) {
+        case DLL_PROCESS_ATTACH:
+            DisableThreadLibraryCalls(module);
+            Startup();
+            break;
+        case DLL_PROCESS_DETACH:
+            // On process exit (reserved != nullptr) other threads are already gone; skip unhooking.
+            if (reserved == nullptr) Shutdown();
+            else {
+                LOG("SpideyMod: process exiting.");
+                logx::Close();
+            }
+            break;
+    }
+    return TRUE;
+}

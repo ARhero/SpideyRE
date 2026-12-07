@@ -1,0 +1,21 @@
+# Build output
+/build/
+/out/
+*.dll
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.obj
+
+# Never commit game files or anything copied from the game
+*.exe
+*.pkr
+*.dat
+*.bik
+*.log
+dgVoodoo.conf
+
+# Editor
+.vs/
+.vscode/
