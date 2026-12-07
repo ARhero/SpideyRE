@@ -23,4 +23,5 @@ void Config::Load(const std::string& iniPath) {
         ReadInt("HookTest", "SummaryEveryFrames", hookTestSummaryEveryFrames, ini);
 
     controllerEnabled = ReadBool("Controller", "Enabled", controllerEnabled, ini);
+    cameraEnabled = ReadBool("Camera", "Enabled", cameraEnabled, ini);
 }

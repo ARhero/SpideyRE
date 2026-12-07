@@ -16,6 +16,9 @@ struct Config {
     // [Controller]  XInput pads; the module reads its own detailed settings from the ini
     bool controllerEnabled = true;
 
+    // [Camera]  mouse / right-stick orbit camera; detailed settings read by the module
+    bool cameraEnabled = true;
+
     void Load(const std::string& iniPath);
 };
 

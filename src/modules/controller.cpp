@@ -221,6 +221,9 @@ bool g_wasActive = false;
 // Keyboard-style state (0xFF just pressed, 0x7F held, 0x80 just released, 0 up) of the pad's
 // Enter / Esc stand-ins, updated every controller poll.
 uint8_t g_enterState = 0, g_escState = 0;
+// Right stick, -1..1 (up = +y), published for the camera module.
+float g_rightX = 0.0f, g_rightY = 0.0f;
+bool g_rightValid = false;
 
 uint8_t NextKeyState(uint8_t prev, bool down) {
     const bool was = (prev & 0x7F) != 0;
@@ -331,6 +334,7 @@ void ReleaseAllButtons() {
     g_prevPadMask = 0;
     g_enterState = 0;
     g_escState = 0;
+    g_rightValid = false;
 }
 
 // ---------------------------------------------------------------- rumble
@@ -454,6 +458,9 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
         return g_origPoll(x, y, pov);  // no XInput pad: original DirectInput path
     }
     g_wasActive = true;
+    g_rightX = st.Gamepad.sThumbRX / 32767.0f;
+    g_rightY = st.Gamepad.sThumbRY / 32767.0f;
+    g_rightValid = true;
 
     const uint32_t mask = active ? PadMask(st) : 0;
     int ax = 0, ay = 0;
@@ -556,6 +563,13 @@ bool HookOne(uintptr_t addr, const uint8_t* prologue, size_t len, void* detour, 
 }
 
 }  // namespace
+
+bool GetRightStick(float& x, float& y) {
+    if (!g_rightValid || g_slot < 0) return false;
+    x = g_rightX;
+    y = g_rightY;
+    return true;
+}
 
 bool Install(const std::string& iniPath) {
     LoadSettings(iniPath);
