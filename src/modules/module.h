@@ -6,3 +6,10 @@ namespace hooktest {
 bool Install();
 void Uninstall();
 }
+
+#include <string>
+
+namespace controller {
+bool Install(const std::string& iniPath);
+void Uninstall();
+}

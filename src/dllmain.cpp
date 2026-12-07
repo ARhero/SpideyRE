@@ -12,7 +12,7 @@
 #include "modules/module.h"
 
 #ifndef SPIDEYMOD_VERSION
-#define SPIDEYMOD_VERSION "0.1.0"
+#define SPIDEYMOD_VERSION "0.2.0"
 #endif
 
 namespace {
@@ -51,10 +51,17 @@ void Startup() {
     } else {
         LOG("Module HookTest: disabled in ini");
     }
+
+    if (g_config.controllerEnabled) {
+        LOG("Module Controller: %s", controller::Install(dir + "\\SpideyMod.ini") ? "installed" : "FAILED");
+    } else {
+        LOG("Module Controller: disabled in ini");
+    }
 }
 
 void Shutdown() {
     if (g_mhInit) {
+        controller::Uninstall();
         hooktest::Uninstall();
         MH_Uninitialize();
     }

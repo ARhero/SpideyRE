@@ -21,4 +21,6 @@ void Config::Load(const std::string& iniPath) {
     hookTestLogFirstCalls = ReadInt("HookTest", "LogFirstCalls", hookTestLogFirstCalls, ini);
     hookTestSummaryEveryFrames =
         ReadInt("HookTest", "SummaryEveryFrames", hookTestSummaryEveryFrames, ini);
+
+    controllerEnabled = ReadBool("Controller", "Enabled", controllerEnabled, ini);
 }

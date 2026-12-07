@@ -13,6 +13,9 @@ struct Config {
     int hookTestLogFirstCalls = 5;      // log this many individual calls
     int hookTestSummaryEveryFrames = 600;  // then a timing summary every N frames (0 = off)
 
+    // [Controller]  XInput pads; the module reads its own detailed settings from the ini
+    bool controllerEnabled = true;
+
     void Load(const std::string& iniPath);
 };
 
