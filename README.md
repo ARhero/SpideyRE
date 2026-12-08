@@ -66,7 +66,8 @@ Options → joystick configuration shows a picture of the connected controller (
 layout) with a line from each button to what it does under the current mapping
 (`ControllerPicture=0` brings back the game's own screen). The pad itself comes from
 `SpideyMod\pad_xbox.png` and `SpideyMod\pad_playstation.png` in the game folder (`PadPictureXbox` /
-`PadPicturePlayStation`). These pictures are not part of the mod and are not in git. The button
+`PadPicturePlayStation`). These pictures are not in git; they come in the optional art pack (see
+below). The button
 positions in `padscreen.cpp` are measured on them, and a solid backdrop colour is cut away. The
 triggers can't be seen from the front, so a trigger-shaped stand-in is drawn above each
 bumper. Without the pictures, a drawn pad is used. To check the drawing without the game, build
@@ -98,7 +99,7 @@ the game's background stretched.
 The title screen (PRESS ENTER) and the legal screen before it are drawn 4:3 in the middle of the
 screen with a dimmed copy behind, unless you supply widescreen pictures: 24/32-bit BMPs at
 `SpideyMod\title_bg.bmp` and `SpideyMod\legal_bg.bmp` (any size; cropped to fill the screen).
-None are included, because they would be made from the game's copyrighted art.
+They are not in git; ready-made ones come in the optional art pack (see below).
 
 `tools\compose_title.ps1` builds both from art you provide: a 16:9 city picture with nothing on
 it (for example made by outpainting the original title screen with an image generator, with
@@ -111,6 +112,24 @@ powershell -ExecutionPolicy Bypass -File tools\compose_title.ps1 -Background <ci
 
 Then copy `title_bg.bmp` and `legal_bg.bmp` from `-Out` into `<game>\SpideyMod`.
 `node tools\pkr_list.mjs <game>\data.pkr Title.bmp <folder>` extracts the original screens for reference.
+
+### Optional art pack
+
+`SpideyMod-ArtPack.zip` is a separate download on the GitHub release page, kept out of git:
+
+- `pad_xbox.png`, `pad_playstation.png`: the controller pictures for the joystick configuration screen.
+- `menu_bg.bmp`: the widescreen menu background (the mod also builds this itself on first start).
+- `title_bg.bmp`, `legal_bg.bmp`: widescreen title and legal screens.
+
+Unzip it into the game folder so the files land in `<game>SpideyMod`. Everything in the mod
+works without it.
+
+The art pack is fan-made and unofficial, and it is not covered by this project's code license. It
+uses or is derived from material owned by others: Spider-Man, the logo and the game's art are
+© Marvel and © Activision; the Xbox controller is a trademark of Microsoft and the DualSense /
+PlayStation controller of Sony Interactive Entertainment. All rights belong to their respective
+owners, and no endorsement is implied. If you own any of this and want it removed, open an issue
+and it will be taken down.
 
 ## Build from source
 
