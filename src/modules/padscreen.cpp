@@ -68,6 +68,7 @@ constexpr uintptr_t kDxResY = 0x006B78E8;
 // Shell 2D drawing, all in the 512x240 virtual space (queued, drawn at the end of the frame).
 constexpr uintptr_t kDrawBackground = 0x0048DA90;  // Shell_DrawBackground: menubg, full screen
 constexpr uintptr_t kTitleBar = 0x0048D9C0;     // Shell_DrawTitleBar(x, y, text, 1, 0, 0x96, -0x15, 0x1d)
+constexpr uintptr_t kEase = 0x0047A570;         // int (current, target): the title's slide-in
 constexpr uintptr_t kFontReset = 0x0047A370;    // menu font sp_fnt00.fnt, size 0x100
 constexpr uintptr_t kTextSize = 0x00458620;     // (u16) text scale = size/0x200 (font +0x34 = size << 3)
 constexpr uintptr_t kTextAlign = 0x00458610;    // (u8) 0 centre, 1 left, 2 right
@@ -88,6 +89,7 @@ using PtrFn = void(__cdecl*)(void*);
 using ConfigFn = void(__cdecl*)(char);
 using TitleFn = void(__cdecl*)(int, int, const char*, int, int, int, int, int);
 using SizeFn = void(__cdecl*)(int);
+using EaseFn = int(__cdecl*)(int, int);
 using AlignFn = void(__cdecl*)(int);
 using ColourFn = void(__cdecl*)(int, int, int, int);
 using ShadowFn = void(__cdecl*)(int, int, int);
@@ -588,6 +590,12 @@ void DrawPicture(IDirectDrawSurface7* tex) {
     const float v1 = static_cast<float>(kH) / kTexH;
     Fn<IntFn>(kSetBlendMode)(1);
     Fn<PtrFn>(kSetTexture)(tex);
+    // Alpha from the picture only. Put the game's setting back afterwards: its translucent 2D
+    // (the title bar strip, the title's afterimage) relies on alpha being modulated by the vertex
+    // colour, and shows far too bright otherwise.
+    DWORD alphaOp = 0, alphaArg1 = 0;
+    dev->GetTextureStageState(0, D3DTSS_ALPHAOP, &alphaOp);
+    dev->GetTextureStageState(0, D3DTSS_ALPHAARG1, &alphaArg1);
     dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
     dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
     struct V {
@@ -610,13 +618,15 @@ void DrawPicture(IDirectDrawSurface7* tex) {
     dev->DrawPrimitive(D3DPT_TRIANGLEFAN, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, q, 4, 0);
     dev->SetRenderState(D3DRENDERSTATE_ZENABLE, zEnable);
     dev->SetRenderState(D3DRENDERSTATE_ZWRITEENABLE, zWrite);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, alphaOp);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, alphaArg1);
     Fn<PtrFn>(kSetTexture)(nullptr);
     Fn<IntFn>(kSetBlendMode)(0);
 }
 
 // The title, menu boxes and labels, with the game's own menu drawing.
-void DrawOverlay(const Overlay& ov) {
-    Fn<TitleFn>(kTitleBar)(0x80, 0x19, "controller", 1, 0, 0x96, -0x15, 0x1d);
+void DrawOverlay(const Overlay& ov, int titleX) {
+    Fn<TitleFn>(kTitleBar)(titleX, 0x19, "controller", 1, 0, 0x96, -0x15, 0x1d);
     Fn<VoidFn>(kFontReset)();
     // One size for all the labels: the menus' own, or smaller so the longest still fits.
     int labelSize = 0x100;
@@ -655,6 +665,7 @@ void DrawOverlay(const Overlay& ov) {
 // ---------------------------------------------------------------- screen
 void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
     bool done = false;
+    int titleX = 0;  // the title slides in from the left, as on the keyboard screen
     while (!done) {
         Fn<VoidFn>(kFrameA)();
         Fn<VoidFn>(kFrameB)();
@@ -664,8 +675,9 @@ void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
         if (!alt) Fn<Int2Fn>(kBeginFrame)(1, -1);
         Fn<VoidFn>(kDrawBackground)();
         if (game::Ref<int32_t>(kSoftwareRenderer) == 0) DrawPicture(tex);
-        DrawOverlay(ov);
+        DrawOverlay(ov, titleX);
         if (alt) Fn<IntFn>(kEndFrameAlt)(1);
+        titleX = Fn<EaseFn>(kEase)(titleX, 0xC8);  // keyboard screen: 0x50D2F0
         Fn<VoidFn>(kPadUpdate)();
         if (game::Ref<uint32_t>(kQuit) != 0) return;
         Fn<VoidFn>(kAfterPad)();

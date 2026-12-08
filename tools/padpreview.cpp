@@ -41,8 +41,8 @@ void DrawOverlayStandIn(Graphics& g, const padscreen::Overlay& ov) {
         g.DrawRectangle(&edge, (x - 6) / kVX, y / kVY, (w + 10) / kVX, h / kVY);
     };
     for (const auto& b : ov.boxes) box(b.x, b.y, b.w, b.h);
-    // Title bar, as the game draws it sliding in to x = 0x80.
-    box(0, 4, 128 + 50, 0x1d);
+    // Title bar, as the game draws it once slid in to x = 0xC8.
+    box(0, 4, 0xC8 + 80, 0x1d);
     Font titleFont(&fam, 15.0f / kVY, FontStyleBold, UnitPixel);
     for (const auto& t : ov.texts) {
         std::wstring w(t.text.begin(), t.text.end());
@@ -63,7 +63,7 @@ void DrawOverlayStandIn(Graphics& g, const padscreen::Overlay& ov) {
     f.SetAlignment(StringAlignmentCenter);
     f.SetLineAlignment(StringAlignmentCenter);
     SolidBrush white(Color(255, 255, 255, 255));
-    g.DrawString(title.c_str(), -1, &titleFont, PointF(128 / kVX, (0x19 - 7) / kVY), &f, &white);
+    g.DrawString(title.c_str(), -1, &titleFont, PointF(0xC8 / kVX, (0x19 - 7) / kVY), &f, &white);
 }
 
 int main(int argc, char** argv) {
