@@ -65,7 +65,9 @@ back when you move the mouse (`HideMenuCursor=0` turns this off).
 
 The mod follows whichever you used last: press a pad button or move the stick and the hints name pad
 buttons ("Press RT in mid-air to swing") and the menu cursor hides; press a key or move the mouse and
-hints go back to keyboard keys and the cursor returns (`HintButtonNames=0` keeps keyboard names). A pad plugged in after the game has
+hints go back to keyboard keys and the cursor returns (`HintButtonNames=0` keeps keyboard names).
+A PlayStation controller (DualSense, DualShock 4) is recognised and hints say Cross, Triangle, R2...;
+`ButtonStyle=xbox` or `playstation` forces one set of names. A pad plugged in after the game has
 started also gets the Options "joystick configuration" item.
 
 ### Widescreen menu background

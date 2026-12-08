@@ -148,6 +148,7 @@ struct Settings {
     uint32_t menuBackMask = 0;     // pad buttons that also count as the Esc key
     bool hideMenuCursor = true;    // hide the menu mouse cursor after pad input until the mouse moves
     bool hintButtonNames = true;   // in-game hints name pad buttons instead of keyboard keys
+    int buttonStyle = 0;           // hint button names: 0 auto-detect, 1 Xbox, 2 PlayStation
 } S;
 
 std::string Trim(std::string s) {
@@ -210,6 +211,13 @@ void LoadSettings(const std::string& iniPath) {
     S.menuBackMask = ParseButtons(buf, "MenuBack");
     S.hideMenuCursor = GetPrivateProfileIntA("Controller", "HideMenuCursor", 1, ini) != 0;
     S.hintButtonNames = GetPrivateProfileIntA("Controller", "HintButtonNames", 1, ini) != 0;
+    GetPrivateProfileStringA("Controller", "ButtonStyle", "auto", buf, sizeof(buf), ini);
+    {
+        const std::string style = Trim(buf);
+        if (_stricmp(style.c_str(), "xbox") == 0) S.buttonStyle = 1;
+        else if (_stricmp(style.c_str(), "playstation") == 0) S.buttonStyle = 2;
+        else S.buttonStyle = 0;
+    }
 
     g_bindings.clear();
     for (const ActionDef& a : kActions) {
@@ -244,6 +252,8 @@ bool g_rightValid = false;
 // Which device you used last: drives the menu cursor and whether hints name pad buttons or keys.
 bool g_padInputLast = false;
 int g_lastCursorX = 0, g_lastCursorY = 0;
+bool g_sonyPad = false;  // a PlayStation controller is connected (checked when the pad connects)
+bool DetectSonyPad();
 
 void SetPadInputLast(bool pad) {
     if (pad != g_padInputLast && S.logInput) LOG("Controller: now using %s", pad ? "the pad" : "keyboard/mouse");
@@ -587,7 +597,10 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
         }
         return g_origPoll(x, y, pov);  // no XInput pad: original DirectInput path
     }
-    if (!g_wasActive) SetPadInputLast(true);  // pad just connected: assume it's what you'll use
+    if (!g_wasActive) {
+        SetPadInputLast(true);  // pad just connected: assume it's what you'll use
+        if (S.buttonStyle == 0) g_sonyPad = DetectSonyPad();
+    }
     g_wasActive = true;
     // A key pressed this poll (DXINPUT_PollKeyboard marks it 0xFF) switches hints/cursor to keyboard.
     {
@@ -715,6 +728,40 @@ KeyNameFn g_origKeyName = nullptr;
 
 const char* kShortPadNames[PB_COUNT] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start",
                                         "LS", "RS", "Up", "Down", "Left", "Right"};
+const char* kPsPadNames[PB_COUNT] = {"Cross", "Circle", "Square", "Triangle", "L1", "R1", "L2", "R2",
+                                     "Share", "Options", "L3", "R3", "Up", "Down", "Left", "Right"};
+
+// XInput can't tell what the pad is: a DualSense/DualShock shows up as an Xbox pad through Steam
+// Input or DS4Windows. Look for a Sony HID device (vendor 0x054C) among the connected inputs.
+bool DetectSonyPad() {
+    UINT count = 0;
+    if (GetRawInputDeviceList(nullptr, &count, sizeof(RAWINPUTDEVICELIST)) != 0 || count == 0) return false;
+    std::vector<RAWINPUTDEVICELIST> list(count);
+    count = GetRawInputDeviceList(list.data(), &count, sizeof(RAWINPUTDEVICELIST));
+    if (count == static_cast<UINT>(-1)) return false;
+    for (UINT i = 0; i < count; ++i) {
+        if (list[i].dwType != RIM_TYPEHID) continue;
+        RID_DEVICE_INFO info{};
+        info.cbSize = sizeof(info);
+        UINT size = sizeof(info);
+        if (GetRawInputDeviceInfoA(list[i].hDevice, RIDI_DEVICEINFO, &info, &size) == static_cast<UINT>(-1))
+            continue;
+        // Gamepad / joystick usages on the generic desktop page only.
+        const auto& hid = info.hid;
+        if (hid.usUsagePage != 0x01 || (hid.usUsage != 0x04 && hid.usUsage != 0x05)) continue;
+        if (hid.dwVendorId == 0x054C) {
+            LOG("Controller: PlayStation controller found (product 0x%04X); hints use PlayStation names",
+                static_cast<unsigned>(hid.dwProductId));
+            return true;
+        }
+    }
+    return false;
+}
+
+const char** PadNames() {
+    const bool ps = S.buttonStyle == 2 || (S.buttonStyle == 0 && g_sonyPad);
+    return ps ? kPsPadNames : kShortPadNames;
+}
 
 bool PadNameForKey(uint32_t dik, char* out, size_t size) {
     auto entry = reinterpret_cast<const uint32_t*>(kKeyboardMap);
@@ -734,10 +781,11 @@ bool PadNameForKey(uint32_t dik, char* out, size_t size) {
     if (action == 0x4) mask |= 1u << PB_DLEFT;
     if (action == 0x8) mask |= 1u << PB_DRIGHT;
     if (!mask) return false;
+    const char** names = PadNames();
     std::string name;
     for (int i = 0; i < PB_COUNT; ++i) {
         if (!(mask & (1u << i))) continue;
-        std::string next = name.empty() ? kShortPadNames[i] : name + "/" + kShortPadNames[i];
+        std::string next = name.empty() ? names[i] : name + "/" + names[i];
         if (next.size() >= size) break;
         name = next;
     }
