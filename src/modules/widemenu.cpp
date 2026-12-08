@@ -24,6 +24,7 @@
 
 #include "game.h"
 #include "log.h"
+#include "menubg.h"
 #include "modules/module.h"
 
 namespace widemenu {
@@ -69,6 +70,7 @@ struct Poly {
 struct Settings {
     bool layout = true;
     std::string background;  // full path, empty = keep the game's background (full width)
+    bool generate = true;    // build `background` from the game's menu art if the file is missing
     std::string title;       // full path, empty = keep the game's title screen (centred 4:3)
     std::string legal;       // full path, empty = keep the game's legal/copyright screen (centred 4:3)
     bool log = true;
@@ -241,6 +243,43 @@ bool Layout(float& k, float& ox) {
     return true;
 }
 
+// Reads a 16/32-bit texture into RGB bytes (top row first).
+bool ReadTexture(IDirectDrawSurface7* t, int& w, int& h, std::vector<uint8_t>& rgb) {
+    DDSURFACEDESC2 d{};
+    d.dwSize = sizeof(d);
+    if (FAILED(t->Lock(nullptr, &d, DDLOCK_WAIT | DDLOCK_READONLY, nullptr))) return false;
+    w = d.dwWidth;
+    h = d.dwHeight;
+    const int bpp = d.ddpfPixelFormat.dwRGBBitCount;
+    const DWORD rm = d.ddpfPixelFormat.dwRBitMask, gm = d.ddpfPixelFormat.dwGBitMask, bm = d.ddpfPixelFormat.dwBBitMask;
+    auto chan = [](DWORD v, DWORD m) -> uint8_t {
+        if (!m) return 0;
+        unsigned long sh = 0;
+        _BitScanForward(&sh, m);
+        const DWORD maxv = m >> sh;
+        return static_cast<uint8_t>(((v & m) >> sh) * 255 / maxv);
+    };
+    rgb.resize(static_cast<size_t>(w) * h * 3);
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = static_cast<const uint8_t*>(d.lpSurface) + d.lPitch * y;
+        uint8_t* o = &rgb[static_cast<size_t>(y) * w * 3];
+        for (int x = 0; x < w; ++x) {
+            DWORD v = 0;
+            if (bpp == 16) v = reinterpret_cast<const uint16_t*>(row)[x];
+            else if (bpp == 32) v = reinterpret_cast<const uint32_t*>(row)[x];
+            o[x * 3 + 0] = chan(v, rm); o[x * 3 + 1] = chan(v, gm); o[x * 3 + 2] = chan(v, bm);
+        }
+    }
+    t->Unlock(nullptr);
+    return (bpp == 16 || bpp == 32) && w > 0 && h > 0;
+}
+
+std::vector<uint32_t> ToPixels(const std::vector<uint8_t>& rgb) {
+    std::vector<uint32_t> px(rgb.size() / 3);
+    for (size_t i = 0; i < px.size(); ++i) px[i] = (rgb[i * 3] << 16) | (rgb[i * 3 + 1] << 8) | rgb[i * 3 + 2];
+    return px;
+}
+
 // Save a texture the game uses as a 24-bit BMP (to make matching widescreen art). Once per texture.
 std::string g_dumpDir;
 IDirectDrawSurface7* g_dumped[8] = {};
@@ -253,47 +292,42 @@ void DumpTexture(IDirectDrawSurface7* t) {
     }
     if (slot < 0) return;
     g_dumped[slot] = t;
-    DDSURFACEDESC2 d{};
-    d.dwSize = sizeof(d);
-    if (FAILED(t->Lock(nullptr, &d, DDLOCK_WAIT | DDLOCK_READONLY, nullptr))) {
-        LOG("WideMenu: could not lock background texture %d for dumping", slot);
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgb;
+    if (!ReadTexture(t, w, h, rgb)) {
+        LOG("WideMenu: could not read background texture %d for dumping", slot);
         return;
     }
-    const int w = d.dwWidth, h = d.dwHeight, bpp = d.ddpfPixelFormat.dwRGBBitCount;
-    const DWORD rm = d.ddpfPixelFormat.dwRBitMask, gm = d.ddpfPixelFormat.dwGBitMask, bm = d.ddpfPixelFormat.dwBBitMask;
-    auto chan = [](DWORD v, DWORD m) -> uint8_t {
-        if (!m) return 0;
-        unsigned long sh = 0;
-        _BitScanForward(&sh, m);
-        const DWORD maxv = m >> sh;
-        return static_cast<uint8_t>(((v & m) >> sh) * 255 / maxv);
-    };
-    const size_t stride = (static_cast<size_t>(w) * 3 + 3) & ~size_t(3);
-    std::vector<uint8_t> out(54 + stride * h);
-    auto w32 = [&](size_t o, uint32_t v) { std::memcpy(&out[o], &v, 4); };
-    out[0] = 'B'; out[1] = 'M';
-    w32(2, static_cast<uint32_t>(out.size())); w32(10, 54); w32(14, 40); w32(18, w); w32(22, h);
-    out[26] = 1; out[28] = 24; w32(34, static_cast<uint32_t>(stride * h));
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* row = static_cast<const uint8_t*>(d.lpSurface) + d.lPitch * y;
-        uint8_t* o = &out[54 + stride * (h - 1 - y)];
-        for (int x = 0; x < w; ++x) {
-            DWORD v = 0;
-            if (bpp == 16) v = reinterpret_cast<const uint16_t*>(row)[x];
-            else if (bpp == 32) v = reinterpret_cast<const uint32_t*>(row)[x];
-            o[x * 3 + 0] = chan(v, bm); o[x * 3 + 1] = chan(v, gm); o[x * 3 + 2] = chan(v, rm);
-        }
-    }
-    t->Unlock(nullptr);
     char name[MAX_PATH];
     wsprintfA(name, "%smenubg_dump_%d.bmp", g_dumpDir.c_str(), slot);
-    HANDLE f = CreateFileA(name, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-    if (f != INVALID_HANDLE_VALUE) {
-        DWORD put;
-        WriteFile(f, out.data(), static_cast<DWORD>(out.size()), &put, nullptr);
-        CloseHandle(f);
-        LOG("WideMenu: dumped background texture %dx%d (%d bpp, R %08lX G %08lX B %08lX) to %s", w, h, bpp, rm, gm, bm, name);
+    if (menubg::SaveBmp24(name, ToPixels(rgb), w, h)) LOG("WideMenu: dumped background texture %dx%d to %s", w, h, name);
+}
+
+// First time the menu is shown without a widescreen background file: build one from the game's own
+// menu art, use it from the next frame on, and save it so later starts just load it.
+bool g_generateTried = false;
+void GenerateBackground(IDirectDrawSurface7* t) {
+    g_generateTried = true;
+    int w = 0, h = 0;
+    std::vector<uint8_t> rgb;
+    if (!t || !ReadTexture(t, w, h, rgb)) {
+        LOG("WideMenu: could not read the game's menu background to build a widescreen one");
+        return;
     }
+    std::vector<uint32_t> wide;
+    const int W = 2560, H = 1440;
+    if (!menubg::MakeWide(rgb, w, h, W, H, wide)) {
+        LOG("WideMenu: building the widescreen menu background failed");
+        return;
+    }
+    g_bg.img = std::move(wide);
+    g_bg.w = W;
+    g_bg.h = H;
+    const size_t slash = S.background.find_last_of("\\/");
+    if (slash != std::string::npos) CreateDirectoryA(S.background.substr(0, slash).c_str(), nullptr);
+    const bool saved = menubg::SaveBmp24(S.background, g_bg.img, W, H);
+    LOG("WideMenu: built the widescreen menu background (%dx%d) from the game's %dx%d menu art%s%s", W, H, w, h,
+        saved ? "; saved to " : "; could not save it to ", S.background.c_str());
 }
 
 void ResetClasses();
@@ -480,6 +514,8 @@ void __cdecl Hook_DrawPoly(Poly* p, int slot, int a, float z) {
     const PicClass cls = fullScreen && !g_inBackground ? Classify(p) : kOther;
     if (fullScreen && (g_inBackground || cls == kBackground)) {
         if (g_inBackground) DumpTexture(p->texture);
+        if (g_inBackground && g_bg.img.empty() && S.generate && !S.background.empty() && !g_generateTried)
+            GenerateBackground(p->texture);
         if (g_bg.tex) return;  // replaced by the widescreen picture drawn behind everything
         g_origDrawPoly(p, slot, a, z);  // the game's own background, full width
         return;
@@ -600,6 +636,7 @@ bool Install(const std::string& iniPath) {
     S.layout = GetPrivateProfileIntA("Display", "MenuLayout43", 1, ini) != 0;
     GetPrivateProfileStringA("Display", "MenuBackground", "SpideyMod\\menu_bg.bmp", buf, sizeof(buf), ini);
     S.background = buf;
+    S.generate = GetPrivateProfileIntA("Display", "GenerateMenuBackground", 1, ini) != 0;
     S.log = GetPrivateProfileIntA("Display", "Log", 1, ini) != 0;
     if (GetPrivateProfileIntA("Display", "DumpMenuBackground", 0, ini)) {
         const size_t slash = iniPath.find_last_of("\\/");
@@ -638,7 +675,10 @@ bool Install(const std::string& iniPath) {
         ok &= HookOne(kBeginScene, kBeginScenePrologue, sizeof(kBeginScenePrologue),
                       reinterpret_cast<void*>(&Hook_BeginScene), reinterpret_cast<void**>(&g_origBeginScene),
                       "DXPOLY_BeginScene");
-    LOG("WideMenu: 4:3 menu layout on, background %s", g_bg.img.empty() ? "from the game (full width)" : "replaced");
+    LOG("WideMenu: 4:3 menu layout on, background %s",
+        !g_bg.img.empty() ? "replaced"
+                          : (S.generate ? "built from the game's menu art when the menu first shows"
+                                        : "from the game (full width)"));
     return ok;
 }
 

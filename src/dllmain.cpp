@@ -12,7 +12,7 @@
 #include "modules/module.h"
 
 #ifndef SPIDEYMOD_VERSION
-#define SPIDEYMOD_VERSION "0.4.0"
+#define SPIDEYMOD_VERSION "0.5.0"
 #endif
 
 namespace {

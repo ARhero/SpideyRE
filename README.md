@@ -1,66 +1,110 @@
 # SpideyMod
 
-A hook DLL for the PC port of Spider-Man (2000, Neversoft/Activision), retail v1.0 build
-(`SpideyPC.exe`, PE timestamp `0x3B7A3167`). It is loaded as a `dinput8.dll` proxy placed next to
-`SpideyPC.exe` and forwards `DirectInput8Create` to the real system DLL.
+A mod for the PC port of **Spider-Man (2000, Neversoft/Activision)** that makes it play well on a
+modern Windows PC: widescreen and high resolutions, menus that keep their shape on wide screens,
+Xbox/PlayStation controller support with rumble, a mouse/right-stick camera, and working Alt+Tab
+(including with Lossless Scaling frame generation).
 
-This repository contains only our own code. It does **not** contain or redistribute any game files.
+You need your own copy of the game. This repository contains only the mod's own code; it does not
+contain or distribute any game files or art.
 
-## Build
+## Install (players)
 
-Requirements: Visual Studio 2022 (MSVC x86 toolset, Windows SDK), CMake ≥ 3.24, Git (MinHook is
-fetched at configure time from github.com/TsudaKageyu/minhook, tag v1.3.4).
+You need the game installed (the retail **v1.0** PC release, `SpideyPC.exe`) and Windows 10 or 11.
 
-```powershell
-.\build.ps1             # Release build, copies dinput8.dll (+ default SpideyMod.ini if missing) into C:\SpideyRE\game-work
-.\build.ps1 -NoDeploy   # build only
-.\build.ps1 -ForceIni   # also overwrite the game folder's SpideyMod.ini with the default
-```
+1. Download `SpideyMod.zip` from this repository's **Releases** page and unzip it anywhere.
+2. Right-click `install.ps1` → **Run with PowerShell**, and pick your Spider-Man folder (the one with
+   `SpideyPC.exe`). Or from a PowerShell window:
 
-## Configuration
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File install.ps1 -GameDir "C:\Games\Spider-Man"
+   ```
 
-`SpideyMod.ini` next to the game exe. Every feature module has its own section and `Enabled` switch.
-A log is written to `SpideyMod.log` next to the game exe when `[General] Log=1`.
+3. Start `SpideyPC.exe` as usual. Under **Options → Video**, pick your screen's resolution.
 
-| Module | Section | Status |
+What the installer does:
+
+- Checks that your `SpideyPC.exe` is the v1.0 build (the mod does nothing on other builds).
+- Downloads **dgVoodoo2 2.87.6** from its official GitHub release
+  ([dege-diosg/dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2)), verifies its SHA-256, and puts
+  its 32-bit `DDraw.dll` and `D3DImm.dll` in the game folder. dgVoodoo2 runs the game's DirectX 7
+  renderer on modern GPUs, keeps it at the 30 fps it was made for, and offers widescreen modes.
+  If dgVoodoo2 is already in the game folder, it is kept.
+- Sets up `dgVoodoo.conf`: 30 fps cap, borderless window at your desktop size (`-Fullscreen` for
+  exclusive fullscreen), aspect-correct scaling, 8x antialiasing, no watermark.
+- Copies the mod (`dinput8.dll`) and its settings (`SpideyMod.ini`; an existing one is kept).
+- Copies every file it replaces to `SpideyMod-backup` first.
+
+If the game is under `C:\Program Files`, run PowerShell as administrator, or copy the game folder
+somewhere else (for example `C:\Games\Spider-Man`) and install there.
+
+To remove everything again: `uninstall.ps1` (same `-GameDir`). It restores the backed-up files.
+
+## Features
+
+Settings are in `SpideyMod.ini` next to `SpideyPC.exe`; each module has its own section and
+`Enabled` switch. A log is written to `SpideyMod.log` when `[General] Log=1`.
+
+| Module | Section | What it does |
 |---|---|---|
-| HookTest | `[HookTest]` | Smoke test: hooks `PCGfx_EndScene` (0x506160) and logs frame timing |
-| Controller | `[Controller]`, `[ControllerMapping]` | XInput pads (Xbox; PlayStation via Steam Input/DS4Windows): stick, D-pad, ini button mapping, menu/intro Enter/Esc stand-ins, rumble incl. optional hit rumble |
+| Controller | `[Controller]`, `[ControllerMapping]` | XInput pads (Xbox; PlayStation via Steam Input or DS4Windows): stick, D-pad, button mapping in the ini, Enter/Esc stand-ins for menus and intros, rumble including optional hit rumble |
 | Camera | `[Camera]` | Mouse and right-stick orbit camera with sensitivity, invert, smoothing and auto-recenter |
-| Display | `[Display]` | Extra resolutions (incl. widescreen/1440p+) in the in-game video menu and Hor+ widescreen FOV with matching object culling; pre-game menus at the saved resolution, kept 4:3 and centred on wide screens with a widescreen background |
-| AltTab | (always on) | Alt+Tab and Lossless Scaling frame generation work: restores lost DirectDraw surfaces instead of exiting, keeps textures as managed textures so they survive, and keeps keyboard/mouse input working while the game or Lossless Scaling is in front |
-| ErrorLog | (always on) | Logs the game's own graphics/input error reports and window focus changes to `SpideyMod.log` |
+| Display | `[Display]` | Every resolution your display supports in Options → Video (widescreen, 1440p and up), Hor+ widescreen field of view; pre-game menus at your resolution, kept 4:3 and centred on wide screens over a widescreen background |
+| AltTab | (always on) | Alt+Tab and Lossless Scaling frame generation work: lost DirectDraw surfaces are restored instead of the game exiting, textures survive, and keyboard/mouse keep working while the game or Lossless Scaling is in front |
+| ErrorLog | (always on) | Logs the game's own graphics/input errors and window focus changes to `SpideyMod.log` |
+| HookTest | `[HookTest]` | Diagnostic: logs frame timing; changes nothing |
 
-While an XInput pad is connected, its buttons come from `[ControllerMapping]`, not from the in-game
-Controller Config screen. Without an XInput pad the game's original DirectInput handling is used.
+While an XInput pad is connected its buttons come from `[ControllerMapping]`, not from the in-game
+Controller Config screen. Without one, the game's original DirectInput handling is used.
 
-## Widescreen menu background
+### Widescreen menu background
 
-The menu background picture is not shipped (it is derived from game art). To make it, set
-`DumpMenuBackground=1`, open the Options menu once (saves `SpideyMod\menubg_dump_0.bmp`), then run
+The first time the main menu is shown, the mod builds a widescreen version of the menu background
+from the game's own art and saves it as `SpideyMod\menu_bg.bmp`; later starts just load it. Replace
+that file with any 24/32-bit BMP to use your own picture, or set `GenerateMenuBackground=0` to keep
+the game's background stretched.
 
-```powershell
-node tools\make_menu_bg.mjs <game>\SpideyMod\menubg_dump_0.bmp 2560 1440 <game>\SpideyMod\menu_bg.bmp
-```
+### Widescreen title and legal screens (optional, your own art)
 
-Without the file the game's own background is stretched to the screen width.
+The title screen (PRESS ENTER) and the legal screen before it are drawn 4:3 in the middle of the
+screen with a dimmed copy behind, unless you supply widescreen pictures: 24/32-bit BMPs at
+`SpideyMod\title_bg.bmp` and `SpideyMod\legal_bg.bmp` (any size; cropped to fill the screen).
+None are included, because they would be made from the game's copyrighted art.
 
-The title screen (PRESS ENTER) and the legal/copyright screen before it can also be replaced with
-widescreen art: put 24/32-bit BMPs at `SpideyMod\title_bg.bmp` and `SpideyMod\legal_bg.bmp` (any
-size, cropped to fill the screen). Without them those screens stay 4:3 in the middle of the screen.
-They are recognised by their content (`Title.bmp` / `LegalPC.bmp` in `data.pkr`).
-
-`tools\compose_title.ps1` builds both from your own art: a 16:9 city picture with nothing on it,
-and a folder with transparent `spiderman.png` and `logo.png` cut-outs. It draws the web, the
-PRESS ENTER text and the copyright text itself. No art is kept in this repository.
+`tools\compose_title.ps1` builds both from art you provide: a 16:9 city picture with nothing on
+it (for example made by outpainting the original title screen with an image generator, with
+Spider-Man and the text covered), plus transparent `spiderman.png` and `logo.png` cut-outs in one
+folder. It draws the web, PRESS ENTER and the copyright text itself.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\compose_title.ps1 -Background <city.png> -Art <folder> -Out <folder>
 ```
 
 Then copy `title_bg.bmp` and `legal_bg.bmp` from `-Out` into `<game>\SpideyMod`.
-`tools\pkr_list.mjs <game>\data.pkr Title.bmp <folder>` extracts the game's original screens for reference.
+`node tools\pkr_list.mjs <game>\data.pkr Title.bmp <folder>` extracts the original screens for reference.
 
-## Uninstall
+## Build from source
 
-Delete `dinput8.dll`, `dinput8.pdb`, `SpideyMod.ini`, `SpideyMod.log` and the `SpideyMod` folder from the game folder.
+Requirements: Visual Studio 2022 (MSVC x86 toolset, Windows SDK), CMake ≥ 3.24, Git. MinHook is
+fetched at configure time from [TsudaKageyu/minhook](https://github.com/TsudaKageyu/minhook), tag v1.3.4.
+
+```powershell
+.\build.ps1 -NoDeploy                        # build only: build\Release\dinput8.dll
+.\build.ps1 -GameDir "C:\Games\Spider-Man"   # build and copy dinput8.dll (+ SpideyMod.ini if missing) into a game folder
+.\install.ps1 -GameDir "C:\Games\Spider-Man" # or: full install (dgVoodoo2 too) using the built DLL
+```
+
+GitHub Actions builds the DLL on every push; pushing a tag such as `v0.5.0` publishes a release
+with `SpideyMod.zip`.
+
+The mod is loaded as a `dinput8.dll` proxy next to `SpideyPC.exe` (it forwards `DirectInput8Create`
+to the system DLL) and hooks the game with MinHook. It only runs on the retail v1.0 exe (PE
+timestamp `0x3B7A3167`) and checks the bytes of every function it hooks first.
+
+## Credits
+
+- [MinHook](https://github.com/TsudaKageyu/minhook) by Tsuda Kageyu (BSD 2-Clause); its license is in
+  the release zip under `licenses`.
+- [dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2) by Dege, downloaded by the installer from its
+  own release page, not redistributed here.
+- Spider-Man is © Marvel; the game is © Activision. This is an unofficial fan project.
