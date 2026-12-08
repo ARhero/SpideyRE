@@ -455,6 +455,47 @@ std::unique_ptr<Bitmap> LoadArt(const std::string& path) {
                 if ((px(x - 1, y) >> 24) && (px(x + 1, y) >> 24) && (px(x, y - 1) >> 24) && (px(x, y + 1) >> 24)) continue;
                 if (like(c, 30)) c = (c & 0x00FFFFFF) | 0x80000000;
             }
+        // A dark outline round what is left, like the Xbox picture's own: it also fills the thin
+        // gaps the cut opened between the body and the bumpers, which looked detached without it.
+        // Distance to the pad by a two-pass chamfer transform (3 per step, 4 per diagonal).
+        constexpr int kOutline = 7;  // picture pixels (about 2.5 px on screen)
+        constexpr int kFar = 1 << 20;
+        std::vector<int> dist(static_cast<size_t>(W) * H);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) dist[y * W + x] = (px(x, y) >> 24) >= 0x80 ? 0 : kFar;
+        auto relax = [&](int i, int j, int w) {
+            if (dist[j] + w < dist[i]) dist[i] = dist[j] + w;
+        };
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int i = y * W + x;
+                if (x > 0) relax(i, i - 1, 3);
+                if (y > 0) {
+                    relax(i, i - W, 3);
+                    if (x > 0) relax(i, i - W - 1, 4);
+                    if (x + 1 < W) relax(i, i - W + 1, 4);
+                }
+            }
+        for (int y = H - 1; y >= 0; --y)
+            for (int x = W - 1; x >= 0; --x) {
+                const int i = y * W + x;
+                if (x + 1 < W) relax(i, i + 1, 3);
+                if (y + 1 < H) {
+                    relax(i, i + W, 3);
+                    if (x + 1 < W) relax(i, i + W + 1, 4);
+                    if (x > 0) relax(i, i + W - 1, 4);
+                }
+            }
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                const int dd = dist[y * W + x];
+                if (dd == 0 || dd > (kOutline + 1) * 3) continue;
+                // Full strength out to kOutline, fading over the last pixel.
+                const float a = std::clamp((kOutline + 1) - dd / 3.0f, 0.0f, 1.0f);
+                uint32_t& c = px(x, y);
+                const uint32_t outA = static_cast<uint32_t>(a * 255.0f + 0.5f);
+                if (outA > (c >> 24)) c = (outA << 24) | 0x000A0A0C;
+            }
     }
     out->UnlockBits(&d);
     return out;
