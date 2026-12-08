@@ -63,6 +63,10 @@ letter (A-Z, 0-9, space), Right adds a letter, Left deletes one, A finishes and 
 In the menus the mouse cursor hides as soon as you press a pad button or move the stick, and comes
 back when you move the mouse (`HideMenuCursor=0` turns this off).
 
+While a pad is connected, the in-game hints name its buttons ("Press RT in mid-air to swing")
+instead of keyboard keys (`HintButtonNames=0` turns this off). A pad plugged in after the game has
+started also gets the Options "joystick configuration" item.
+
 ### Widescreen menu background
 
 The first time the main menu is shown, the mod builds a widescreen version of the menu background

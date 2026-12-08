@@ -58,6 +58,12 @@ constexpr size_t kOffMaxHealth = 0xEF0;             // CPlayer::mMaxHealth (i32)
 constexpr uintptr_t kDrawCursor = 0x0050C470;      // void __cdecl(): draws lti\cursor.bmp at the menu mouse spot
 constexpr uintptr_t kCursorX = 0x00AC0900;         // menu mouse position (int), moved by 0x50A8A0
 constexpr uintptr_t kCursorY = 0x00AC0904;
+constexpr uintptr_t kJoyButtonCount = 0x006B7A58;  // u32, set by the DI joystick enum at startup; Options shows
+                                                   // "joystick configuration" only when non-zero (0x502210)
+constexpr uintptr_t kKeyName = 0x00501550;         // void __cdecl(u32 dik, char* out): copies the key's name
+constexpr uintptr_t kKeyboardMap = 0x00568398;     // {u32 action, u32 dik}[], 0x8000-terminated
+constexpr uintptr_t kHintKeyRet1 = 0x004E0F88;     // hint text rewrite (0x4E0210): "%s" names, 12-byte buffers
+constexpr uintptr_t kHintKeyRet2 = 0x004E0F9D;
 constexpr uint32_t kDikEscape = 0x01;
 constexpr uint32_t kDikReturn = 0x1C;
 constexpr uint32_t kUnbound = 0x4000;
@@ -70,6 +76,7 @@ const uint8_t kFFStartPrologue[] = {0x68, 0x00, 0x00, 0xA0, 0x40, 0x68, 0xD0, 0x
 const uint8_t kFFStopPrologue[] = {0xE8, 0x1B, 0x51, 0x00, 0x00, 0x33, 0xC0, 0xC3};
 const uint8_t kIsKeyPressedPrologue[] = {0x8B, 0x44, 0x24, 0x08, 0x85, 0xC0, 0x74, 0x17};
 const uint8_t kDrawCursorPrologue[] = {0xF6, 0x05, 0x8C, 0x98, 0xE0, 0x02, 0x10};  // test byte [0x2E0988C],0x10
+const uint8_t kKeyNamePrologue[] = {0x8B, 0x44, 0x24, 0x04, 0x56, 0x25, 0xFF, 0x00, 0x00, 0x00};
 
 // ---------------------------------------------------------------- XInput (loaded at runtime)
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
@@ -139,6 +146,7 @@ struct Settings {
     uint32_t menuConfirmMask = 0;  // pad buttons that also count as the Enter key (intros, title, menus)
     uint32_t menuBackMask = 0;     // pad buttons that also count as the Esc key
     bool hideMenuCursor = true;    // hide the menu mouse cursor after pad input until the mouse moves
+    bool hintButtonNames = true;   // in-game hints name pad buttons instead of keyboard keys
 } S;
 
 std::string Trim(std::string s) {
@@ -200,6 +208,7 @@ void LoadSettings(const std::string& iniPath) {
     GetPrivateProfileStringA("Controller", "MenuBack", "Back", buf, sizeof(buf), ini);
     S.menuBackMask = ParseButtons(buf, "MenuBack");
     S.hideMenuCursor = GetPrivateProfileIntA("Controller", "HideMenuCursor", 1, ini) != 0;
+    S.hintButtonNames = GetPrivateProfileIntA("Controller", "HintButtonNames", 1, ini) != 0;
 
     g_bindings.clear();
     for (const ActionDef& a : kActions) {
@@ -572,6 +581,13 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
         return g_origPoll(x, y, pov);  // no XInput pad: original DirectInput path
     }
     g_wasActive = true;
+    // A pad plugged in after launch was never seen by the game's DirectInput joystick enum, so the
+    // Options menu hides "joystick configuration". Report buttons so it shows (the DI poll still bails
+    // out on its null device if it ever runs).
+    if (game::Ref<uint32_t>(kJoyButtonCount) == 0) {
+        game::Ref<uint32_t>(kJoyButtonCount) = 16;
+        LOG("Controller: pad connected after launch; enabling the joystick configuration menu");
+    }
     g_rightX = st.Gamepad.sThumbRX / 32767.0f;
     g_rightY = st.Gamepad.sThumbRY / 32767.0f;
     g_rightValid = true;
@@ -674,6 +690,53 @@ void __cdecl Hook_DrawCursor() {
     g_origDrawCursor();
 }
 
+// Hints in the levels are PlayStation texts ("?? to fire webs") that 0x4E0210 rewrites with the
+// keyboard key bound to each action ("%s to fire webs"). With a pad connected, name its button instead.
+using KeyNameFn = void(__cdecl*)(uint32_t, char*);
+KeyNameFn g_origKeyName = nullptr;
+
+const char* kShortPadNames[PB_COUNT] = {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", "Back", "Start",
+                                        "LS", "RS", "Up", "Down", "Left", "Right"};
+
+bool PadNameForKey(uint32_t dik, char* out, size_t size) {
+    auto entry = reinterpret_cast<const uint32_t*>(kKeyboardMap);
+    uint32_t action = 0;
+    for (int i = 0; i < 32 && entry[0] != kTableEnd; ++i, entry += 2) {
+        if (entry[1] == dik) {
+            action = entry[0];
+            break;
+        }
+    }
+    if (!action) return false;
+    uint32_t mask = 0;
+    for (const Binding& b : g_bindings)
+        if (b.actionBit == action) mask |= b.padMask;
+    if (action == 0x1) mask |= 1u << PB_DUP;  // directions: D-pad
+    if (action == 0x2) mask |= 1u << PB_DDOWN;
+    if (action == 0x4) mask |= 1u << PB_DLEFT;
+    if (action == 0x8) mask |= 1u << PB_DRIGHT;
+    if (!mask) return false;
+    std::string name;
+    for (int i = 0; i < PB_COUNT; ++i) {
+        if (!(mask & (1u << i))) continue;
+        std::string next = name.empty() ? kShortPadNames[i] : name + "/" + kShortPadNames[i];
+        if (next.size() >= size) break;
+        name = next;
+    }
+    if (name.empty()) return false;
+    std::memcpy(out, name.c_str(), name.size() + 1);
+    return true;
+}
+
+void __cdecl Hook_KeyName(uint32_t dik, char* out) {
+    const auto from = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (g_slot >= 0 && (from == kHintKeyRet1 || from == kHintKeyRet2) && PadNameForKey(dik & 0xFF, out, 12)) {
+        if (S.logInput) LOG("Controller: hint names pad button %s for key 0x%02X", out, dik & 0xFF);
+        return;
+    }
+    g_origKeyName(dik, out);
+}
+
 int __cdecl Hook_FFStart(int a, void* b) {
     if (g_slot >= 0) return 0;  // XInput pad active: skip the DirectInput sine effect
     return g_origFFStart(a, b);
@@ -749,6 +812,10 @@ bool Install(const std::string& iniPath) {
                      "menu cursor draw"))
             LOG("Controller: menu cursor hiding unavailable");
     }
+    if (S.hintButtonNames &&
+        !HookOne(kKeyName, kKeyNamePrologue, sizeof(kKeyNamePrologue), reinterpret_cast<void*>(&Hook_KeyName),
+                 reinterpret_cast<void**>(&g_origKeyName), "key name"))
+        LOG("Controller: pad button names in hints unavailable");
     LOG("Controller: hooks installed (rumble hooks %s)", ok ? "ok" : "partially failed");
     return true;
 }
