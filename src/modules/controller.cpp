@@ -241,6 +241,7 @@ uint32_t GameButtonForAction(uint32_t action) {
 // ---------------------------------------------------------------- pad state
 int g_slot = -1;             // connected XInput slot, -1 none
 DWORD g_lastScan = 0;
+WORD g_lastLeft = 0, g_lastRight = 0;  // rumble last sent to the pad
 uint32_t g_prevPadMask = 0;
 bool g_prevVirtual[kNumButtons] = {};
 uint32_t g_warnedUnbound = 0;
@@ -277,64 +278,77 @@ bool PollSlot(int slot, XINPUT_STATE& st) {
     return pGetState(static_cast<DWORD>(slot), &st) == ERROR_SUCCESS;
 }
 
-// Finds/keeps a connected pad. Scanning empty slots is slow in XInput, so rescan at most once a second.
-// XInput pads come first; a DualShock 4 / DualSense without Steam Input or DS4Windows is used otherwise.
+// Finds/keeps the pad to read. Scanning empty XInput slots is slow, so rescan at most once a second.
+// An XInput pad and a directly-read DualShock 4 / DualSense can both be connected: XInput is used
+// first, and after that whichever one you press takes over, so both stay usable.
+int g_xSlot = -1;  // XInput slot that last answered, -1 none
+
+// Something on the pad is pressed or pushed past the deadzone.
+bool PadBusy(const XINPUT_STATE& st) {
+    const XINPUT_GAMEPAD& g = st.Gamepad;
+    const BYTE trig = static_cast<BYTE>(S.triggerThreshold * 255.0f);
+    const float dz = S.stickDeadzone * 32767.0f;
+    auto stick = [dz](SHORT x, SHORT y) { return std::sqrt(float(x) * x + float(y) * y) > dz; };
+    return g.wButtons != 0 || g.bLeftTrigger > trig || g.bRightTrigger > trig || stick(g.sThumbLX, g.sThumbLY) ||
+           stick(g.sThumbRX, g.sThumbRY);
+}
+
+void StopRumbleOn(int slot) {
+    XINPUT_VIBRATION off{};
+    if (slot == kSonySlot) sonypad::SetRumble(0, 0);
+    else if (slot >= 0 && pSetState) pSetState(static_cast<DWORD>(slot), &off);
+}
+
 bool AcquirePad(XINPUT_STATE& st) {
-    if (g_slot >= 0) {
-        if (PollSlot(g_slot, st)) {
-            // An XInput pad that appears takes over from a directly-read PlayStation pad.
-            if (g_slot != kSonySlot) return true;
-            const DWORD now = GetTickCount();
-            if (g_lastScan == 0 || now - g_lastScan >= 1000) {
-                g_lastScan = now;
-                XINPUT_STATE x{};
-                for (int i = 0; i < 4 && pGetState; ++i) {
-                    if (S.index >= 0 && i != S.index) continue;
-                    if (PollSlot(i, x)) {
-                        g_slot = i;
-                        st = x;
-                        LOG("Controller: XInput pad connected in slot %d; using it", i);
-                        return true;
-                    }
+    XINPUT_STATE x{}, s{};
+    bool haveX = g_xSlot >= 0 && PollSlot(g_xSlot, x);
+    if (!haveX && g_xSlot >= 0) {
+        LOG("Controller: XInput pad %d disconnected", g_xSlot);
+        g_xSlot = -1;
+    }
+    if (!haveX && pGetState) {
+        const DWORD now = GetTickCount();
+        if (g_lastScan == 0 || now - g_lastScan >= 1000) {
+            g_lastScan = now;
+            for (int i = 0; i < 4; ++i) {
+                if (S.index >= 0 && i != S.index) continue;
+                if (PollSlot(i, x)) {
+                    g_xSlot = i;
+                    haveX = true;
+                    LOG("Controller: XInput pad connected in slot %d", i);
+                    break;
                 }
             }
-            return true;
-        }
-        if (g_slot == kSonySlot) LOG("Controller: %s disconnected", sonypad::Name());
-        else LOG("Controller: XInput pad %d disconnected", g_slot);
-        g_slot = -1;
-    }
-    if (S.playStationPads && sonypad::Poll(st)) {
-        // Prefer XInput if one is there too (checked below on the normal schedule).
-        bool xinput = false;
-        for (int i = 0; i < 4 && pGetState && !xinput; ++i) {
-            if (S.index >= 0 && i != S.index) continue;
-            XINPUT_STATE x{};
-            if (PollSlot(i, x)) {
-                g_slot = i;
-                st = x;
-                xinput = true;
-                LOG("Controller: XInput pad connected in slot %d", i);
-            }
-        }
-        if (!xinput) {
-            g_slot = kSonySlot;
-            LOG("Controller: using %s directly", sonypad::Name());
-        }
-        return true;
-    }
-    DWORD now = GetTickCount();
-    if (g_lastScan != 0 && now - g_lastScan < 1000) return false;
-    g_lastScan = now;
-    for (int i = 0; i < 4; ++i) {
-        if (S.index >= 0 && i != S.index) continue;
-        if (PollSlot(i, st)) {
-            g_slot = i;
-            LOG("Controller: XInput pad connected in slot %d", i);
-            return true;
         }
     }
-    return false;
+    const bool haveS = S.playStationPads && sonypad::Poll(s);
+    if (g_slot == kSonySlot && !haveS) LOG("Controller: %s disconnected", sonypad::Name());
+
+    const int before = g_slot;
+    int slot = -1;
+    if (haveX && haveS) {
+        slot = before == kSonySlot ? kSonySlot : g_xSlot;
+        if (slot == kSonySlot && PadBusy(x) && !PadBusy(s)) slot = g_xSlot;
+        else if (slot != kSonySlot && PadBusy(s) && !PadBusy(x)) slot = kSonySlot;
+    } else if (haveX) {
+        slot = g_xSlot;
+    } else if (haveS) {
+        slot = kSonySlot;
+    }
+    if (slot != before) {
+        StopRumbleOn(before);
+        g_lastLeft = g_lastRight = 0;
+        g_slot = slot;
+        if (slot == kSonySlot) LOG("Controller: using %s directly", sonypad::Name());
+        else if (slot >= 0) LOG("Controller: using XInput pad %d", slot);
+        // What kind of pad is in use: the directly-read one is a PlayStation pad. An XInput pad is
+        // one only if a Sony device is connected that we are not reading ourselves, i.e. it is
+        // behind Steam Input / DS4Windows.
+        if (slot >= 0 && S.buttonStyle == 0) g_sonyPad = slot == kSonySlot || (!haveS && DetectSonyPad());
+    }
+    if (slot < 0) return false;
+    st = slot == kSonySlot ? s : x;
+    return true;
 }
 
 uint32_t PadMask(const XINPUT_STATE& st) {
@@ -529,7 +543,6 @@ struct Motor {
     DWORD until = 0;  // GetTickCount deadline, 0 = off
 };
 Motor g_motors[2];  // 0 = small (high-frequency, right), 1 = big (low-frequency, left)
-WORD g_lastLeft = 0, g_lastRight = 0;
 
 void ApplyRumble(bool force = false) {
     if (g_slot < 0 || (!pSetState && g_slot != kSonySlot)) return;
@@ -646,7 +659,6 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     }
     if (!g_wasActive) {
         SetPadInputLast(true);  // pad just connected: assume it's what you'll use
-        if (S.buttonStyle == 0) g_sonyPad = g_slot == kSonySlot || DetectSonyPad();
     }
     g_wasActive = true;
     // A key pressed this poll (DXINPUT_PollKeyboard marks it 0xFF) switches hints/cursor to keyboard.

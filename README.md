@@ -57,9 +57,10 @@ Settings are in `SpideyMod.ini` next to `SpideyPC.exe`; each module has its own 
 While a pad is connected its buttons come from `[ControllerMapping]` (names are the Xbox ones: A =
 Cross, B = Circle, X = Square, Y = Triangle, LB/RB = L1/R1, LT/RT = L2/R2, Back = Share/Create or a
 touchpad click, Start = Options), not from the in-game Controller Config screen. A DualShock 4 or
-DualSense plugged in by USB or Bluetooth is read directly when no XInput pad is found
-(`PlayStationPads=0` turns that off); rumble works over USB. Without any of these, the game's
-original DirectInput handling is used.
+DualSense plugged in by USB or Bluetooth is read directly (`PlayStationPads=0` turns that off);
+rumble works over USB. With an XInput pad and a PlayStation pad both connected, both work: the
+one you pressed last is in use, and button names, hints and the controller picture follow it.
+Without any of these, the game's original DirectInput handling is used.
 
 Options → joystick configuration shows a picture of the connected controller (Xbox or PlayStation
 layout) with a line from each button to what it does under the current mapping
