@@ -513,20 +513,49 @@ std::vector<Element> DrawPadArt(Graphics& g, bool ps, float cx, float top) {
     auto X = [&](float x) { return ox + x * s; };
     auto Y = [&](float y) { return oy + y * s; };
 
-    // Triggers: not visible from the front, so a stand-in shaped like the bumper sits a little
-    // above each one, with its name, to show it is there and has a job.
+    // Triggers: not visible from the front, so a stand-in sits a little above each bumper to show
+    // it is there and has a job. Shaped like a trigger seen from the front (a dome, straight on the
+    // inner side, sweeping round on the outer side) and shaded like the pictures' own buttons:
+    // dark outline, grey fading to deep grey, a light sheen along the top.
     const float bw = sp.bumpW * s, bh = sp.bumpH * s;
-    const float th = std::max(26.0f, bh * 1.15f), tw = bw * 0.86f;
-    const float ty = Y(sp.bumpY) - bh * 0.5f - 8 - th;  // trigger top, 8 px above the bumper
-    Pen edge(Rgb(120, 120, 132), 2.0f);
+    const float th = 46, tw = 37;
+    const float ty = Y(sp.bumpY) - bh * 0.5f - 6 - th;  // trigger top, 6 px above the bumper
+    // Outline of the left trigger in a unit box (u right, v down); the right one is mirrored.
+    static const float kShape[][2] = {{0.80f, 0.00f}, {0.95f, 0.08f}, {1.00f, 0.38f}, {0.99f, 0.76f},
+                                      {0.88f, 0.98f}, {0.45f, 1.00f}, {0.06f, 0.95f}, {0.02f, 0.74f},
+                                      {0.16f, 0.40f}, {0.46f, 0.11f}};
+    constexpr int kShapeN = static_cast<int>(sizeof(kShape) / sizeof(kShape[0]));
+    Pen border(Rgb(10, 10, 12), 3.0f);
+    border.SetLineJoin(LineJoinRound);
+    Pen sheen(Rgb(128, 128, 138, 200), 2.5f);
     for (int side = -1; side <= 1; side += 2) {
         const float bx = side < 0 ? X(sp.bumpX) : X(2 * imgCx - sp.bumpX);
-        LinearGradientBrush fill(PointF(0, ty), PointF(0, ty + th), Rgb(78, 78, 88), Rgb(38, 38, 44));
-        FillRound(g, fill, &edge, bx - tw / 2, ty, tw, th, std::min(12.0f, th / 2));
+        const float x0 = bx - tw / 2;
+        PointF pts[kShapeN];
+        for (int i = 0; i < kShapeN; ++i) {
+            const float u = side < 0 ? kShape[i][0] : 1 - kShape[i][0];
+            pts[i] = PointF(x0 + u * tw, ty + kShape[i][1] * th);
+        }
+        GraphicsPath shape;
+        shape.AddClosedCurve(pts, kShapeN, 0.5f);
+        LinearGradientBrush fill(PointF(0, ty), PointF(0, ty + th), Rgb(84, 84, 94), Rgb(34, 34, 40));
+        g.FillPath(&fill, &shape);
+        // Sheen: the same outline, drawn just inside and only across the top third.
+        {
+            GraphicsPath inner;
+            PointF in[kShapeN];
+            const float icx = x0 + tw / 2, icy = ty + th * 0.55f;
+            for (int i = 0; i < kShapeN; ++i)
+                in[i] = PointF(icx + (pts[i].X - icx) * 0.84f, icy + (pts[i].Y - icy) * 0.86f);
+            inner.AddClosedCurve(in, kShapeN, 0.5f);
+            Region keep(RectF(x0 - 4, ty - 4, tw + 8, th * 0.36f));
+            g.SetClip(&keep);
+            g.DrawPath(&sheen, &inner);
+            g.ResetClip();
+        }
+        g.DrawPath(&border, &shape);
         const bool l = side < 0;
-        Text(g, ps ? (l ? L"L2" : L"R2") : (l ? L"LT" : L"RT"), bx, ty + th / 2 - 10, 19, FontStyleBold,
-             StringAlignmentCenter, Rgb(205, 205, 215));
-        el.push_back({l ? 6 : 7, bx + side * tw * 0.3f, ty + th / 2, 0});
+        el.push_back({l ? 6 : 7, bx + side * tw * 0.12f, ty + th * 0.58f, 0});
         el.push_back({l ? 4 : 5, bx + side * bw * 0.28f, Y(sp.bumpY), 0});
     }
 

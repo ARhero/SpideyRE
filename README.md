@@ -68,7 +68,7 @@ layout) with a line from each button to what it does under the current mapping
 `SpideyMod\pad_xbox.png` and `SpideyMod\pad_playstation.png` in the game folder (`PadPictureXbox` /
 `PadPicturePlayStation`). These pictures are not part of the mod and are not in git. The button
 positions in `padscreen.cpp` are measured on them, and a solid backdrop colour is cut away. The
-triggers can't be seen from the front, so a stand-in labelled LT/RT (L2/R2) is drawn above each
+triggers can't be seen from the front, so a trigger-shaped stand-in is drawn above each
 bumper. Without the pictures, a drawn pad is used. To check the drawing without the game, build
 the `padpreview` target and run `build\Release\padpreview.exe <folder> [backdrop.png] [picture folder]`
 (the optional image goes behind the picture, such as a screenshot of the menu).
