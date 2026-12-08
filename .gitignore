@@ -19,3 +19,7 @@ dgVoodoo.conf
 # Editor
 .vs/
 .vscode/
+
+# Pad pictures for the controller screen: user-supplied art, kept in the game folder only
+pad_xbox.png
+pad_playstation.png

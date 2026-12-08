@@ -64,8 +64,13 @@ Without any of these, the game's original DirectInput handling is used.
 
 Options → joystick configuration shows a picture of the connected controller (Xbox or PlayStation
 layout) with a line from each button to what it does under the current mapping
-(`ControllerPicture=0` brings back the game's own screen). To check the drawing without the game,
-build the `padpreview` target and run `build\Release\padpreview.exe <folder> [backdrop.png]`
+(`ControllerPicture=0` brings back the game's own screen). The pad itself comes from
+`SpideyMod\pad_xbox.png` and `SpideyMod\pad_playstation.png` in the game folder (`PadPictureXbox` /
+`PadPicturePlayStation`). These pictures are not part of the mod and are not in git. The button
+positions in `padscreen.cpp` are measured on them, and a solid backdrop colour is cut away. The
+triggers can't be seen from the front, so a stand-in labelled LT/RT (L2/R2) is drawn above each
+bumper. Without the pictures, a drawn pad is used. To check the drawing without the game, build
+the `padpreview` target and run `build\Release\padpreview.exe <folder> [backdrop.png] [picture folder]`
 (the optional image goes behind the picture, such as a screenshot of the menu).
 
 On the name screen (when saving, or entering a cheat) the D-pad types: Up/Down change the last

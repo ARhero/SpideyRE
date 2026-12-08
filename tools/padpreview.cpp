@@ -71,6 +71,11 @@ int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
     // Optional second argument: an image to put behind the picture, such as the menu art.
     const std::string backdrop = argc > 2 ? argv[2] : "";
+    // Optional third argument: the folder with pad_xbox.png and pad_playstation.png (the pad pictures).
+    if (argc > 3) {
+        padscreen::g_artXbox = std::string(argv[3]) + "/pad_xbox.png";
+        padscreen::g_artPs = std::string(argv[3]) + "/pad_playstation.png";
+    }
     GdiplusStartupInput in;
     ULONG_PTR token;
     GdiplusStartup(&token, &in, nullptr);

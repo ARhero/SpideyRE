@@ -23,6 +23,7 @@ using std::min;
 
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -351,6 +352,152 @@ std::vector<Element> DrawPad(Graphics& g, bool ps, float cx, float cy) {
     return el;
 }
 
+// ---------------------------------------------------------------- pad pictures
+// Pictures of the pads (SpideyMod\pad_xbox.png, pad_playstation.png; paths in the ini). Optional:
+// without them the pad above is drawn instead. Button positions below are measured on those exact
+// pictures (in their pixels), so a different picture needs new numbers.
+std::string g_artXbox = "SpideyMod\\pad_xbox.png";
+std::string g_artPs = "SpideyMod\\pad_playstation.png";
+
+struct ArtButton {
+    int id;
+    float x, y, r;  // centre and radius, picture pixels
+    Route route = Route::Side;
+    float topX = 0;
+};
+struct ArtSpec {
+    float bodyL, bodyR, top;      // the pad's extent (left, right, top edge of the bumpers)
+    float bumpX, bumpY, bumpW, bumpH;  // left bumper: centre and size (the right one mirrors it)
+    std::vector<ArtButton> buttons;
+};
+
+const ArtSpec& Spec(bool ps) {
+    using controller::PadLayout;
+    static const ArtSpec kPs = {155, 1512, 60, 435, 84, 170, 46,
+                                {{PadLayout::kDPad, 427, 295, 0},
+                                 {PadLayout::kLeftStick, 623, 470, 84},
+                                 {10, 623, 470, 84},
+                                 {PadLayout::kRightStick, 1047, 470, 84},
+                                 {11, 1047, 470, 84},
+                                 {0, 1248, 393, 46},
+                                 {1, 1343, 298, 46},
+                                 {2, 1153, 298, 46},
+                                 {3, 1248, 205, 46},
+                                 {8, 533, 148, 26, Route::Top, 600},
+                                 {9, 1137, 148, 26, Route::Top, 1070}}};
+    static const ArtSpec kXbox = {140, 1530, 25, 482, 62, 220, 62,
+                                  {{PadLayout::kDPad, 655, 495, 0},
+                                   {PadLayout::kLeftStick, 470, 285, 100},
+                                   {10, 470, 285, 100},
+                                   {PadLayout::kRightStick, 1020, 490, 100},
+                                   {11, 1020, 490, 100},
+                                   {0, 1207, 375, 48},
+                                   {1, 1298, 287, 48},
+                                   {2, 1108, 285, 48},
+                                   {3, 1203, 195, 48},
+                                   {8, 723, 285, 38, Route::Top},
+                                   {9, 948, 285, 38, Route::Top}}};
+    return ps ? kPs : kXbox;
+}
+
+// Loads a pad picture as 32-bit ARGB. If its corners are opaque (a solid backdrop, like black),
+// that backdrop is cut away by filling inward from the edges through similar colours.
+std::unique_ptr<Bitmap> LoadArt(const std::string& path) {
+    if (path.empty() || GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+    std::wstring w(path.begin(), path.end());
+    Bitmap src(w.c_str());
+    if (src.GetLastStatus() != Ok) return nullptr;
+    const int W = static_cast<int>(src.GetWidth()), H = static_cast<int>(src.GetHeight());
+    if (W < 16 || H < 16) return nullptr;
+    auto out = std::make_unique<Bitmap>(W, H, PixelFormat32bppARGB);
+    {
+        Graphics g(out.get());
+        g.Clear(Color(0, 0, 0, 0));
+        g.DrawImage(&src, 0, 0, W, H);
+    }
+    BitmapData d{};
+    Rect all(0, 0, W, H);
+    if (out->LockBits(&all, ImageLockModeRead | ImageLockModeWrite, PixelFormat32bppARGB, &d) != Ok) return nullptr;
+    auto px = [&](int x, int y) -> uint32_t& {
+        return reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(d.Scan0) + d.Stride * y)[x];
+    };
+    const uint32_t key = px(0, 0);
+    if ((key >> 24) == 0xFF) {
+        auto like = [&](uint32_t c, int tol) {
+            for (int s = 0; s < 24; s += 8)
+                if (std::abs(int((c >> s) & 0xFF) - int((key >> s) & 0xFF)) > tol) return false;
+            return true;
+        };
+        std::vector<uint8_t> seen(static_cast<size_t>(W) * H, 0);
+        std::vector<int> stack;
+        for (int x = 0; x < W; ++x) { stack.push_back(x); stack.push_back((H - 1) * W + x); }
+        for (int y = 0; y < H; ++y) { stack.push_back(y * W); stack.push_back(y * W + W - 1); }
+        while (!stack.empty()) {
+            const int i = stack.back();
+            stack.pop_back();
+            if (seen[i]) continue;
+            seen[i] = 1;
+            const int x = i % W, y = i / W;
+            uint32_t& c = px(x, y);
+            if (!like(c, 14)) continue;
+            c = 0;
+            if (x > 0) stack.push_back(i - 1);
+            if (x + 1 < W) stack.push_back(i + 1);
+            if (y > 0) stack.push_back(i - W);
+            if (y + 1 < H) stack.push_back(i + W);
+        }
+        // Soften the cut: edge pixels next to the removed backdrop get partial alpha by how close
+        // they are to it.
+        for (int y = 1; y + 1 < H; ++y)
+            for (int x = 1; x + 1 < W; ++x) {
+                uint32_t& c = px(x, y);
+                if ((c >> 24) == 0) continue;
+                if ((px(x - 1, y) >> 24) && (px(x + 1, y) >> 24) && (px(x, y - 1) >> 24) && (px(x, y + 1) >> 24)) continue;
+                if (like(c, 30)) c = (c & 0x00FFFFFF) | 0x80000000;
+            }
+    }
+    out->UnlockBits(&d);
+    return out;
+}
+
+// Draws the pad from its picture and returns the callout starts, or nothing without a picture.
+std::vector<Element> DrawPadArt(Graphics& g, bool ps, float cx, float top) {
+    std::vector<Element> el;
+    std::unique_ptr<Bitmap> art = LoadArt(ps ? g_artPs : g_artXbox);
+    if (!art) return el;
+    const ArtSpec& sp = Spec(ps);
+    const float imgCx = (sp.bodyL + sp.bodyR) * 0.5f;
+    const float s = 500.0f / (sp.bodyR - sp.bodyL);
+    const float ox = cx - imgCx * s, oy = top - sp.top * s;
+    auto X = [&](float x) { return ox + x * s; };
+    auto Y = [&](float y) { return oy + y * s; };
+
+    // Triggers: not visible from the front, so a stand-in shaped like the bumper sits a little
+    // above each one, with its name, to show it is there and has a job.
+    const float bw = sp.bumpW * s, bh = sp.bumpH * s;
+    const float th = std::max(26.0f, bh * 1.15f), tw = bw * 0.86f;
+    const float ty = Y(sp.bumpY) - bh * 0.5f - 8 - th;  // trigger top, 8 px above the bumper
+    Pen edge(Rgb(120, 120, 132), 2.0f);
+    for (int side = -1; side <= 1; side += 2) {
+        const float bx = side < 0 ? X(sp.bumpX) : X(2 * imgCx - sp.bumpX);
+        LinearGradientBrush fill(PointF(0, ty), PointF(0, ty + th), Rgb(78, 78, 88), Rgb(38, 38, 44));
+        FillRound(g, fill, &edge, bx - tw / 2, ty, tw, th, std::min(12.0f, th / 2));
+        const bool l = side < 0;
+        Text(g, ps ? (l ? L"L2" : L"R2") : (l ? L"LT" : L"RT"), bx, ty + th / 2 - 10, 19, FontStyleBold,
+             StringAlignmentCenter, Rgb(205, 205, 215));
+        el.push_back({l ? 6 : 7, bx + side * tw * 0.3f, ty + th / 2, 0});
+        el.push_back({l ? 4 : 5, bx + side * bw * 0.28f, Y(sp.bumpY), 0});
+    }
+
+    g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
+    const float W = static_cast<float>(art->GetWidth()), H = static_cast<float>(art->GetHeight());
+    g.DrawImage(art.get(), RectF(X(0), Y(0), W * s, H * s));
+
+    for (const ArtButton& b : sp.buttons)
+        el.push_back({b.id, X(b.x), Y(b.y), b.r * s, b.route, b.topX != 0 ? X(b.topX) : 0});
+    return el;
+}
+
 const wchar_t* ButtonName(bool ps, int id) {
     static const wchar_t* kXbox[] = {L"A", L"B", L"X", L"Y", L"LB", L"RB", L"LT", L"RT", L"View", L"Menu", L"LS", L"RS"};
     static const wchar_t* kPs[] = {L"Cross", L"Circle", L"Square", L"Triangle", L"L1", L"R1", L"L2", L"R2",
@@ -412,7 +559,8 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay
     ov = Overlay{};
 
     const float cx = kW / 2.0f, cy = 420;
-    std::vector<Element> el = DrawPad(g, L.playstation, cx, cy);
+    std::vector<Element> el = DrawPadArt(g, L.playstation, cx, cy - 152);
+    if (el.empty()) el = DrawPad(g, L.playstation, cx, cy);
 
     struct Row {
         Element e;
@@ -732,6 +880,11 @@ void __cdecl Hook_Config(char keyboard) {
 
 bool Install(const std::string& iniPath) {
     g_enabled = GetPrivateProfileIntA("Controller", "ControllerPicture", 1, iniPath.c_str()) != 0;
+    char buf[MAX_PATH];
+    GetPrivateProfileStringA("Controller", "PadPictureXbox", g_artXbox.c_str(), buf, sizeof(buf), iniPath.c_str());
+    g_artXbox = buf;
+    GetPrivateProfileStringA("Controller", "PadPicturePlayStation", g_artPs.c_str(), buf, sizeof(buf), iniPath.c_str());
+    g_artPs = buf;
     if (!g_enabled) return true;
     if (!game::CheckBytes(kConfigScreen, kConfigScreenPrologue, sizeof(kConfigScreenPrologue))) {
         LOG("PadScreen: config screen prologue mismatch; not hooking");
