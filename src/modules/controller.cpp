@@ -258,6 +258,7 @@ bool g_rightValid = false;
 // Which device you used last: drives the menu cursor and whether hints name pad buttons or keys.
 bool g_padInputLast = false;
 int g_lastCursorX = 0, g_lastCursorY = 0;
+int g_lastResX = 0, g_lastResY = 0;  // screen mode when the cursor position was last seen
 bool g_sonyPad = false;  // a PlayStation controller is connected (checked when the pad connects)
 bool DetectSonyPad();
 
@@ -775,6 +776,14 @@ DrawCursorFn g_origDrawCursor = nullptr;
 // moved since.
 bool CursorHidden() {
     const int cx = game::Ref<int>(kCursorX), cy = game::Ref<int>(kCursorY);
+    // A mode switch (display options, entering the menus) re-centres the cursor: not a mouse move.
+    const int rx = game::Ref<int32_t>(0x006B78E4), ry = game::Ref<int32_t>(0x006B78E8);
+    if (rx != g_lastResX || ry != g_lastResY) {
+        g_lastResX = rx;
+        g_lastResY = ry;
+        g_lastCursorX = cx;
+        g_lastCursorY = cy;
+    }
     if (cx != g_lastCursorX || cy != g_lastCursorY) {
         g_lastCursorX = cx;
         g_lastCursorY = cy;
