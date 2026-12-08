@@ -208,6 +208,17 @@ if ($ForceIni -or -not (Test-Path -LiteralPath $ini)) {
 }
 New-Item -ItemType Directory -Force -Path (Join-Path $GameDir 'SpideyMod') | Out-Null
 
+# --- Read-only game archives ------------------------------------------------------------------------
+# The game opens data.pkr and media.pkr for reading and writing ("rb+"). On a read-only file (common
+# after copying from a CD) that fails and the game crashes when it loads a level. The vanilla game has
+# the same problem; clearing the flag fixes it.
+foreach ($pkr in Get-ChildItem -LiteralPath $GameDir -Filter '*.pkr' -File) {
+    if ($pkr.IsReadOnly) {
+        $pkr.IsReadOnly = $false
+        Write-Host "  made $($pkr.Name) writable (the game crashes on read-only archives)"
+    }
+}
+
 Write-Host "`nDone. Start SpideyPC.exe as usual, then pick a resolution under Options > Video." -ForegroundColor Green
 Write-Host "Settings: $ini"
 Write-Host "To remove everything again: uninstall.ps1 -GameDir `"$GameDir`""

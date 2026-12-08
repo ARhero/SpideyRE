@@ -26,11 +26,29 @@ std::string GameDir() {
     return slash == std::string::npos ? std::string(".") : s.substr(0, slash);
 }
 
+// The game opens data.pkr and media.pkr with fopen(..., "rb+"). On a read-only file (common after
+// copying from a CD) that fails, the game keeps a null FILE* and crashes in PKR_ReadFile when it
+// loads a level. Clear the read-only flag; if that is not allowed, say so in the log.
+void FixReadOnlyArchives(const std::string& dir) {
+    for (const char* name : {"data.pkr", "media.pkr"}) {
+        const std::string path = dir + "\\" + name;
+        const DWORD attr = GetFileAttributesA(path.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || !(attr & FILE_ATTRIBUTE_READONLY)) continue;
+        if (SetFileAttributesA(path.c_str(), attr & ~FILE_ATTRIBUTE_READONLY))
+            LOG("%s was read-only; made it writable (the game crashes loading a level otherwise)", name);
+        else
+            LOG("WARNING: %s is read-only and could not be changed (error %lu). The game will crash when it "
+                "loads a level: clear the Read-only box in the file's Properties.",
+                name, GetLastError());
+    }
+}
+
 void Startup() {
     const std::string dir = GameDir();
     g_config.Load(dir + "\\SpideyMod.ini");
     if (g_config.logEnabled) logx::Open((dir + "\\SpideyMod.log").c_str());
     LOG("SpideyMod %s loaded (built %s %s). Game dir: %s", SPIDEYMOD_VERSION, __DATE__, __TIME__, dir.c_str());
+    FixReadOnlyArchives(dir);
 
     if (!game::IsSupportedExe()) {
         LOG("Unsupported SpideyPC.exe (expected base 0x400000 and timestamp 0x%08X). No hooks installed.",

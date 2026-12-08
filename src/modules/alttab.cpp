@@ -5,7 +5,8 @@
 // DDERR_SURFACELOST, and the game treats every failed graphics call as fatal (report, shut down, exit).
 // This module checks the primary surface and the back buffer before DXPOLY_BeginScene and DXPOLY_Flip
 // and, if one is lost, calls IDirectDraw7::RestoreAllSurfaces (which also restores the z-buffer and
-// textures) until it succeeds, keeping the window's messages moving while it waits.
+// textures) until it succeeds, keeping the window's messages moving while it waits. The intro and
+// cutscene movie player (0x50B5A0, PCMovie.cpp) gets the same check before each frame.
 //
 // It also fixes input after a focus change. DXINPUT_PollKeyboard 0x501B80 and DXINPUT_PollMouse 0x501CC0
 // re-acquire their DirectInput devices only on DIERR_INPUTLOST. If that Acquire fails because another
@@ -34,17 +35,24 @@ constexpr uintptr_t kPrimary = 0x006B7904;     // IDirectDrawSurface7* primary s
 constexpr uintptr_t kBack = 0x006B7908;        // IDirectDrawSurface7* back buffer
 constexpr uintptr_t kKeyboard = 0x006B7A5C;    // IDirectInputDevice8* keyboard
 constexpr uintptr_t kMouse = 0x006B7A64;       // IDirectInputDevice8* mouse
+constexpr uintptr_t kMovieFrame = 0x0050B5A0;    // bool __cdecl PCMovie frame (decode, Lock, Blt, Flip)
+constexpr uintptr_t kMovieSurface = 0x00AC0A3C;  // IDirectDrawSurface7* movie surface (stale between movies)
+constexpr uintptr_t kMovieBink = 0x00AC0BA4;     // HBINK of the playing movie, 0 when none
 
 // MOV AL,[0x6BBAA4]; SUB ESP,0x8C
 const uint8_t kBeginScenePrologue[] = {0xA0, 0xA4, 0xBA, 0x6B, 0x00, 0x81, 0xEC, 0x8C, 0x00, 0x00, 0x00};
 // MOV EAX,[0x6B78F4]; SUB ESP,0x64; TEST EAX,EAX
 const uint8_t kFlipPrologue[] = {0xA1, 0xF4, 0x78, 0x6B, 0x00, 0x83, 0xEC, 0x64, 0x85, 0xC0};
+// MOV EAX,[0xAC0BA4]; SUB ESP,0xE0
+const uint8_t kMovieFramePrologue[] = {0xA1, 0xA4, 0x0B, 0xAC, 0x00, 0x81, 0xEC, 0xE0, 0x00, 0x00, 0x00};
 
 const GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
 
 // DXPOLY_BeginScene takes its arguments on the stack (cdecl); pass them through untouched.
 using BeginSceneFn = void(__cdecl*)(int, int, int, int);
 using FlipFn = void(__cdecl*)();
+using MovieFrameFn = bool(__cdecl*)();
+MovieFrameFn g_origMovieFrame = nullptr;
 BeginSceneFn g_origBeginScene = nullptr;
 void (*g_afterBeginScene)() = nullptr;
 bool g_beginSceneHooked = false;
@@ -52,8 +60,20 @@ FlipFn g_origFlip = nullptr;
 
 bool IsLost(IDirectDrawSurface7* s) { return s && s->IsLost() == DDERR_SURFACELOST; }
 
+// The movie surface is only checked while a movie plays: the game never clears the pointer when a
+// movie ends, and after a display change (leaving the front end) it points at a freed surface.
+bool g_inMovie = false;
+
 bool AnyLost() {
-    return IsLost(game::Ref<IDirectDrawSurface7*>(kPrimary)) || IsLost(game::Ref<IDirectDrawSurface7*>(kBack));
+    return IsLost(game::Ref<IDirectDrawSurface7*>(kPrimary)) || IsLost(game::Ref<IDirectDrawSurface7*>(kBack)) ||
+           (g_inMovie && IsLost(game::Ref<IDirectDrawSurface7*>(kMovieSurface)));
+}
+
+bool GameInFront() {
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
 }
 
 IDirectDraw7* GetDirectDraw() {
@@ -89,10 +109,15 @@ void RestoreIfLost(const char* where) {
         return;
     }
     LOG("AltTab: surfaces lost before %s; restoring", where);
+    // Restoring fails (DDERR_NOEXCLUSIVEMODE) while another window is in front, so wait for the
+    // player to come back; only attempts made while the game is in front count toward the limit.
     HRESULT hr = E_FAIL;
-    for (int i = 0; i < 600; ++i) {  // up to about 30 s
-        hr = dd->RestoreAllSurfaces();
-        if (SUCCEEDED(hr) && !AnyLost()) break;
+    for (int tries = 0; tries < 600;) {  // up to about 30 s of failed attempts with the game in front
+        if (GameInFront()) {
+            ++tries;
+            hr = dd->RestoreAllSurfaces();
+            if (SUCCEEDED(hr) && !AnyLost()) break;
+        }
         if (!PumpMessages()) break;
         Sleep(50);
     }
@@ -175,6 +200,16 @@ void __cdecl Hook_BeginScene(int a, int b, int c, int d) {
 void __cdecl Hook_Flip() {
     RestoreIfLost("Flip");
     g_origFlip();
+}
+
+// The intro/cutscene movie player locks its own surface every frame. On a lost surface it calls
+// Restore once, which fails while the game is in the background, and treats that as fatal
+// (PCMovie.cpp line 793). Restore everything first, so its Lock succeeds.
+bool __cdecl Hook_MovieFrame() {
+    g_inMovie = game::Ref<void*>(kMovieBink) != nullptr;  // the frame function itself only uses the surface then
+    RestoreIfLost("a movie frame");
+    g_inMovie = false;
+    return g_origMovieFrame();
 }
 
 bool HookOne(uintptr_t addr, const uint8_t* prologue, size_t len, void* detour, void** orig, const char* name) {
@@ -303,6 +338,9 @@ bool Install() {
     g_beginSceneHooked = ok;
     ok &= HookOne(kFlip, kFlipPrologue, sizeof(kFlipPrologue), reinterpret_cast<void*>(&Hook_Flip),
                   reinterpret_cast<void**>(&g_origFlip), "DXPOLY_Flip");
+    ok &= HookOne(kMovieFrame, kMovieFramePrologue, sizeof(kMovieFramePrologue),
+                  reinterpret_cast<void*>(&Hook_MovieFrame), reinterpret_cast<void**>(&g_origMovieFrame),
+                  "the movie frame function");
     return ok;
 }
 
