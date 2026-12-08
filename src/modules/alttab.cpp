@@ -46,6 +46,8 @@ const GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0
 using BeginSceneFn = void(__cdecl*)(int, int, int, int);
 using FlipFn = void(__cdecl*)();
 BeginSceneFn g_origBeginScene = nullptr;
+void (*g_afterBeginScene)() = nullptr;
+bool g_beginSceneHooked = false;
 FlipFn g_origFlip = nullptr;
 
 bool IsLost(IDirectDrawSurface7* s) { return s && s->IsLost() == DDERR_SURFACELOST; }
@@ -167,6 +169,7 @@ void __cdecl Hook_BeginScene(int a, int b, int c, int d) {
     RestoreIfLost("BeginScene");
     UpdateInput();
     g_origBeginScene(a, b, c, d);
+    if (g_afterBeginScene) g_afterBeginScene();
 }
 
 void __cdecl Hook_Flip() {
@@ -297,9 +300,16 @@ bool Install() {
     bool ok = HookOne(kBeginScene, kBeginScenePrologue, sizeof(kBeginScenePrologue),
                       reinterpret_cast<void*>(&Hook_BeginScene), reinterpret_cast<void**>(&g_origBeginScene),
                       "DXPOLY_BeginScene");
+    g_beginSceneHooked = ok;
     ok &= HookOne(kFlip, kFlipPrologue, sizeof(kFlipPrologue), reinterpret_cast<void*>(&Hook_Flip),
                   reinterpret_cast<void**>(&g_origFlip), "DXPOLY_Flip");
     return ok;
+}
+
+bool SetAfterBeginScene(void (*fn)()) {
+    if (!g_beginSceneHooked) return false;
+    g_afterBeginScene = fn;
+    return true;
 }
 
 }  // namespace alttab

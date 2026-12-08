@@ -69,6 +69,8 @@ struct Poly {
 struct Settings {
     bool layout = true;
     std::string background;  // full path, empty = keep the game's background (full width)
+    std::string title;       // full path, empty = keep the game's title screen (centred 4:3)
+    std::string legal;       // full path, empty = keep the game's legal/copyright screen (centred 4:3)
     bool log = true;
 } S;
 
@@ -89,19 +91,24 @@ MenuBoxFn g_origDrawMenuBox = nullptr;
 volatile LONG g_inShell = 0;
 bool g_inBackground = false;
 
-// Background picture (loaded once from the BMP), and its texture on the current device.
-int g_imgW = 0, g_imgH = 0;
-std::vector<uint32_t> g_img;  // 0x00RRGGBB, top-down
-IDirectDrawSurface7* g_tex = nullptr;
-IDirect3DDevice7* g_texDevice = nullptr;
-int g_texW = 0, g_texH = 0;
-bool g_texFailed = false;
+// Replacement pictures (loaded once from BMP files), each with its texture on the current device:
+// the widescreen menu background, and the widescreen title screen.
+struct Pic {
+    const char* label;
+    int w = 0, h = 0;
+    std::vector<uint32_t> img;  // 0x00RRGGBB, top-down
+    IDirectDrawSurface7* tex = nullptr;
+    IDirect3DDevice7* dev = nullptr;
+    int texW = 0, texH = 0;
+    bool failed = false;
+};
+Pic g_bg{"background"}, g_title{"title screen"}, g_legal{"legal screen"};
 bool g_loggedRemap = false;
 
-bool LoadBmp(const std::string& path) {
+bool LoadBmp(Pic& P, const std::string& path) {
     HANDLE f = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) {
-        LOG("WideMenu: background %s not found; using the game's background", path.c_str());
+        LOG("WideMenu: %s %s not found; using the game's picture", P.label, path.c_str());
         return false;
     }
     std::vector<uint8_t> data(GetFileSize(f, nullptr));
@@ -119,35 +126,35 @@ bool LoadBmp(const std::string& path) {
     }
     const size_t stride = ((static_cast<size_t>(w) * bpp / 8) + 3) & ~size_t(3);
     if (off + stride * h > data.size()) return false;
-    g_img.resize(static_cast<size_t>(w) * h);
+    P.img.resize(static_cast<size_t>(w) * h);
     for (int y = 0; y < h; ++y) {
         const uint8_t* row = &data[off + stride * (hRaw < 0 ? y : h - 1 - y)];
         for (int x = 0; x < w; ++x) {
             const uint8_t* p = row + x * (bpp / 8);
-            g_img[static_cast<size_t>(y) * w + x] = (p[2] << 16) | (p[1] << 8) | p[0];
+            P.img[static_cast<size_t>(y) * w + x] = (p[2] << 16) | (p[1] << 8) | p[0];
         }
     }
-    g_imgW = w;
-    g_imgH = h;
-    LOG("WideMenu: loaded background %s (%dx%d)", path.c_str(), w, h);
+    P.w = w;
+    P.h = h;
+    LOG("WideMenu: loaded %s %s (%dx%d)", P.label, path.c_str(), w, h);
     return true;
 }
 
-void ReleaseTexture() {
-    if (g_tex) g_tex->Release();
-    g_tex = nullptr;
-    g_texDevice = nullptr;
+void ReleaseTexture(Pic& P) {
+    if (P.tex) P.tex->Release();
+    P.tex = nullptr;
+    P.dev = nullptr;
 }
 
 // Bilinear sample of the loaded picture at (fx, fy) in pixels.
-uint32_t Sample(float fx, float fy) {
-    fx = fx < 0 ? 0 : (fx > g_imgW - 1 ? static_cast<float>(g_imgW - 1) : fx);
-    fy = fy < 0 ? 0 : (fy > g_imgH - 1 ? static_cast<float>(g_imgH - 1) : fy);
+uint32_t Sample(const Pic& P, float fx, float fy) {
+    fx = fx < 0 ? 0 : (fx > P.w - 1 ? static_cast<float>(P.w - 1) : fx);
+    fy = fy < 0 ? 0 : (fy > P.h - 1 ? static_cast<float>(P.h - 1) : fy);
     const int x0 = static_cast<int>(fx), y0 = static_cast<int>(fy);
-    const int x1 = x0 + 1 < g_imgW ? x0 + 1 : x0, y1 = y0 + 1 < g_imgH ? y0 + 1 : y0;
+    const int x1 = x0 + 1 < P.w ? x0 + 1 : x0, y1 = y0 + 1 < P.h ? y0 + 1 : y0;
     const float ax = fx - x0, ay = fy - y0;
-    const uint32_t c00 = g_img[y0 * g_imgW + x0], c10 = g_img[y0 * g_imgW + x1];
-    const uint32_t c01 = g_img[y1 * g_imgW + x0], c11 = g_img[y1 * g_imgW + x1];
+    const uint32_t c00 = P.img[y0 * P.w + x0], c10 = P.img[y0 * P.w + x1];
+    const uint32_t c01 = P.img[y1 * P.w + x0], c11 = P.img[y1 * P.w + x1];
     uint32_t out = 0xFF000000;
     for (int sh = 0; sh < 24; sh += 8) {
         const float a = ((c00 >> sh) & 0xFF) * (1 - ax) + ((c10 >> sh) & 0xFF) * ax;
@@ -157,13 +164,13 @@ uint32_t Sample(float fx, float fy) {
     return out;
 }
 
-bool EnsureTexture(IDirect3DDevice7* dev) {
-    if (g_img.empty() || g_texFailed || !dev) return false;
-    if (g_tex && g_texDevice == dev) {
-        if (g_tex->IsLost() == DDERR_SURFACELOST) ReleaseTexture();
+bool EnsureTexture(Pic& P, IDirect3DDevice7* dev) {
+    if (P.img.empty() || P.failed || !dev) return false;
+    if (P.tex && P.dev == dev) {
+        if (P.tex->IsLost() == DDERR_SURFACELOST) ReleaseTexture(P);
         else return true;
     }
-    ReleaseTexture();
+    ReleaseTexture(P);
 
     IDirect3D7* d3d = nullptr;
     IDirectDraw7* dd = nullptr;
@@ -178,16 +185,16 @@ bool EnsureTexture(IDirect3DDevice7* dev) {
     int maxH = caps.dwMaxTextureHeight ? static_cast<int>(caps.dwMaxTextureHeight) : 2048;
     if (maxW > 4096) maxW = 4096;
     if (maxH > 4096) maxH = 4096;
-    g_texW = 1;
-    while (g_texW < g_imgW && g_texW < maxW) g_texW <<= 1;
-    g_texH = 1;
-    while (g_texH < g_imgH && g_texH < maxH) g_texH <<= 1;
+    P.texW = 1;
+    while (P.texW < P.w && P.texW < maxW) P.texW <<= 1;
+    P.texH = 1;
+    while (P.texH < P.h && P.texH < maxH) P.texH <<= 1;
 
     DDSURFACEDESC2 sd{};
     sd.dwSize = sizeof(sd);
     sd.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
-    sd.dwWidth = g_texW;
-    sd.dwHeight = g_texH;
+    sd.dwWidth = P.texW;
+    sd.dwHeight = P.texH;
     sd.ddsCaps.dwCaps = DDSCAPS_TEXTURE;
     sd.ddsCaps.dwCaps2 = DDSCAPS2_TEXTUREMANAGE;
     sd.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT);
@@ -196,30 +203,30 @@ bool EnsureTexture(IDirect3DDevice7* dev) {
     sd.ddpfPixelFormat.dwRBitMask = 0x00FF0000;
     sd.ddpfPixelFormat.dwGBitMask = 0x0000FF00;
     sd.ddpfPixelFormat.dwBBitMask = 0x000000FF;
-    HRESULT hr = dd->CreateSurface(&sd, &g_tex, nullptr);
+    HRESULT hr = dd->CreateSurface(&sd, &P.tex, nullptr);
     dd->Release();
-    if (FAILED(hr) || !g_tex) {
-        LOG("WideMenu: could not create a %dx%d background texture (0x%08lX); using the game's background",
-            g_texW, g_texH, hr);
-        g_tex = nullptr;
-        g_texFailed = true;
+    if (FAILED(hr) || !P.tex) {
+        LOG("WideMenu: could not create a %dx%d %s texture (0x%08lX); using the game's picture",
+            P.texW, P.texH, P.label, hr);
+        P.tex = nullptr;
+        P.failed = true;
         return false;
     }
     DDSURFACEDESC2 ld{};
     ld.dwSize = sizeof(ld);
-    if (FAILED(g_tex->Lock(nullptr, &ld, DDLOCK_WAIT | DDLOCK_WRITEONLY, nullptr))) {
-        ReleaseTexture();
-        g_texFailed = true;
+    if (FAILED(P.tex->Lock(nullptr, &ld, DDLOCK_WAIT | DDLOCK_WRITEONLY, nullptr))) {
+        ReleaseTexture(P);
+        P.failed = true;
         return false;
     }
-    const float sx = static_cast<float>(g_imgW) / g_texW, sy = static_cast<float>(g_imgH) / g_texH;
-    for (int y = 0; y < g_texH; ++y) {
+    const float sx = static_cast<float>(P.w) / P.texW, sy = static_cast<float>(P.h) / P.texH;
+    for (int y = 0; y < P.texH; ++y) {
         auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(ld.lpSurface) + ld.lPitch * y);
-        for (int x = 0; x < g_texW; ++x) row[x] = Sample((x + 0.5f) * sx - 0.5f, (y + 0.5f) * sy - 0.5f);
+        for (int x = 0; x < P.texW; ++x) row[x] = Sample(P, (x + 0.5f) * sx - 0.5f, (y + 0.5f) * sy - 0.5f);
     }
-    g_tex->Unlock(nullptr);
-    g_texDevice = dev;
-    if (S.log) LOG("WideMenu: background texture %dx%d created", g_texW, g_texH);
+    P.tex->Unlock(nullptr);
+    P.dev = dev;
+    if (S.log) LOG("WideMenu: %s texture %dx%d created", P.label, P.texW, P.texH);
     return true;
 }
 
@@ -351,7 +358,27 @@ const uint8_t kBgGrid[48][3] = {
     {20,9,69}, {26,9,55}, {36,8,25}, {46,21,56}, {48,21,53}, {35,8,27}, {25,9,60}, {20,9,70},
     {16,6,62}, {22,10,74}, {28,9,54}, {25,11,70}, {24,11,71}, {28,9,53}, {22,10,74}, {16,6,62}};
 
-struct TexClass { IDirectDrawSurface7* tex; bool background; };
+// The title screen (Title.bmp, 512x240 in a 512x256 texture), sampled the same way.
+const uint8_t kTitleGrid[48][3] = {
+    {246,198,179}, {246,213,201}, {199,196,195}, {190,193,193}, {173,165,167}, {149,135,144}, {140,130,145}, {237,236,231},
+    {246,191,169}, {237,202,188}, {125,118,123}, {70,56,84}, {79,71,110}, {66,87,137}, {66,62,71}, {93,88,102},
+    {231,140,106}, {227,129,87}, {138,109,113}, {99,47,52}, {203,177,175}, {68,73,85}, {61,56,63}, {60,57,59},
+    {223,119,81}, {217,118,75}, {131,85,85}, {67,47,65}, {37,54,73}, {67,68,84}, {57,52,60}, {58,53,60},
+    {208,108,65}, {194,107,67}, {97,74,61}, {58,58,71}, {59,34,42}, {86,66,74}, {111,91,94}, {65,57,69},
+    {180,110,72}, {160,111,73}, {123,92,82}, {69,69,86}, {67,70,92}, {92,89,109}, {150,129,150}, {80,73,83}};
+
+// The legal/copyright screen shown before it (LegalPC.bmp): the same art with copyright text at the
+// bottom instead of PRESS ENTER, so the two are told apart by whichever grid is closer.
+const uint8_t kLegalGrid[48][3] = {
+    {245,198,174}, {246,212,198}, {200,195,194}, {190,191,193}, {172,165,167}, {151,137,145}, {143,132,144}, {241,237,234},
+    {242,190,168}, {238,201,187}, {123,113,126}, {71,56,83}, {82,73,111}, {68,88,139}, {68,62,72}, {95,90,105},
+    {228,142,107}, {223,128,90}, {135,110,108}, {99,49,54}, {206,178,176}, {69,72,86}, {62,57,63}, {63,58,60},
+    {221,122,83}, {211,118,77}, {131,85,85}, {69,47,68}, {39,53,73}, {67,69,85}, {60,54,63}, {61,55,63},
+    {203,113,77}, {193,115,79}, {103,80,70}, {59,59,74}, {74,55,60}, {104,85,90}, {109,92,96}, {69,61,74},
+    {175,123,91}, {158,125,99}, {141,119,99}, {101,97,106}, {97,91,103}, {115,109,119}, {153,143,155}, {92,84,93}};
+
+enum PicClass { kOther, kBackground, kTitle, kLegal };
+struct TexClass { IDirectDrawSurface7* tex; PicClass cls; };
 std::vector<TexClass> g_classes;
 void ResetClasses() { g_classes.clear(); }
 
@@ -362,17 +389,27 @@ uint8_t Chan(DWORD v, DWORD m) {
     return static_cast<uint8_t>(((v & m) >> sh) * 255 / (m >> sh));
 }
 
-// Returns 1 = menu background, 0 = other picture.
-bool IsMenuBackground(const Poly* p) {
+float GridDifference(const float grid[48][3], const uint8_t ref[48][3]) {
+    float meanA[3] = {}, meanB[3] = {};
+    for (int i = 0; i < 48; ++i)
+        for (int c = 0; c < 3; ++c) { meanA[c] += grid[i][c] / 48; meanB[c] += ref[i][c] / 48.0f; }
+    float sum = 0;
+    for (int i = 0; i < 48; ++i)
+        for (int c = 0; c < 3; ++c)
+            sum += std::fabs(grid[i][c] / (meanA[c] + 1) - ref[i][c] / (meanB[c] + 1));
+    return sum / 144;
+}
+
+PicClass Classify(const Poly* p) {
     for (const auto& c : g_classes)
-        if (c.tex == p->texture) return c.background;
+        if (c.tex == p->texture) return c.cls;
     float u0 = p->v[0].u, u1 = u0, v0 = p->v[0].v, v1 = v0;
     for (int i = 1; i < p->count; ++i) {
         u0 = p->v[i].u < u0 ? p->v[i].u : u0; u1 = p->v[i].u > u1 ? p->v[i].u : u1;
         v0 = p->v[i].v < v0 ? p->v[i].v : v0; v1 = p->v[i].v > v1 ? p->v[i].v : v1;
     }
-    bool bg = false;
-    float score = -1.0f;
+    PicClass cls = kOther;
+    float score = -1.0f, titleScore = -1.0f, legalScore = -1.0f;
     DDSURFACEDESC2 d{};
     d.dwSize = sizeof(d);
     if (SUCCEEDED(p->texture->Lock(nullptr, &d, DDLOCK_WAIT | DDLOCK_READONLY, nullptr))) {
@@ -396,26 +433,24 @@ bool IsMenuBackground(const Poly* p) {
                         grid[cy * 8 + cx][2] += Chan(px, bm) / 36.0f;
                     }
         p->texture->Unlock(nullptr);
-        float meanA[3] = {}, meanB[3] = {};
-        for (int i = 0; i < 48; ++i)
-            for (int c = 0; c < 3; ++c) { meanA[c] += grid[i][c] / 48; meanB[c] += kBgGrid[i][c] / 48.0f; }
-        float sum = 0;
-        for (int i = 0; i < 48; ++i)
-            for (int c = 0; c < 3; ++c)
-                sum += std::fabs(grid[i][c] / (meanA[c] + 1) - kBgGrid[i][c] / (meanB[c] + 1));
-        score = sum / 144;
-        bg = score < 0.30f;
+        score = GridDifference(grid, kBgGrid);
+        titleScore = GridDifference(grid, kTitleGrid);
+        legalScore = GridDifference(grid, kLegalGrid);
+        if (score < 0.30f) cls = kBackground;
+        else if (titleScore < 0.20f || legalScore < 0.20f) cls = titleScore <= legalScore ? kTitle : kLegal;
     }
     if (g_classes.size() > 64) g_classes.clear();
-    g_classes.push_back({p->texture, bg});
+    g_classes.push_back({p->texture, cls});
     if (S.log) {
         DDSURFACEDESC2 sd{};
         sd.dwSize = sizeof(sd);
         p->texture->GetSurfaceDesc(&sd);
-        LOG("WideMenu: full-screen picture %lux%lu (uv %.2f..%.2f, %.2f..%.2f): difference %.2f -> %s", sd.dwWidth,
-            sd.dwHeight, u0, u1, v0, v1, score, bg ? "menu background" : "picture, centred");
+        LOG("WideMenu: full-screen picture %lux%lu (uv %.2f..%.2f, %.2f..%.2f): difference %.2f / title %.2f / legal %.2f -> %s",
+            sd.dwWidth, sd.dwHeight, u0, u1, v0, v1, score, titleScore, legalScore,
+            cls == kBackground ? "menu background"
+                               : (cls == kTitle ? "title screen" : (cls == kLegal ? "legal screen" : "picture, centred")));
     }
-    return bg;
+    return cls;
 }
 
 // Copies of polys we add (dimmed fills behind centred pictures); live until DXPOLY_EndScene.
@@ -442,10 +477,28 @@ void __cdecl Hook_DrawPoly(Poly* p, int slot, int a, float z) {
         g_origDrawPoly(p, slot, a, z);
         return;
     }
-    if (fullScreen && (g_inBackground || IsMenuBackground(p))) {
+    const PicClass cls = fullScreen && !g_inBackground ? Classify(p) : kOther;
+    if (fullScreen && (g_inBackground || cls == kBackground)) {
         if (g_inBackground) DumpTexture(p->texture);
-        if (g_tex) return;  // replaced by the widescreen picture drawn behind everything
+        if (g_bg.tex) return;  // replaced by the widescreen picture drawn behind everything
         g_origDrawPoly(p, slot, a, z);  // the game's own background, full width
+        return;
+    }
+    Pic* wide = cls == kTitle ? &g_title : (cls == kLegal ? &g_legal : nullptr);
+    if (fullScreen && wide && !wide->img.empty() && EnsureTexture(*wide, game::Ref<IDirect3DDevice7*>(kDevice))) {
+        // Title / legal screen: the widescreen picture, full screen, keeping the game's colours (fades).
+        // UVs from each vertex's place on the screen, cropping the picture evenly to the screen's aspect.
+        const float imgA = static_cast<float>(wide->w) / wide->h, scrA = w / h;
+        float cu = 0, cv = 0;
+        if (imgA > scrA) cu = (1 - scrA / imgA) * 0.5f;
+        else if (imgA < scrA) cv = (1 - imgA / scrA) * 0.5f;
+        for (int i = 0; i < p->count; ++i) {
+            const float fx = (p->v[i].x - minX) / (maxX - minX), fy = (p->v[i].y - minY) / (maxY - minY);
+            p->v[i].u = cu + fx * (1 - 2 * cu);
+            p->v[i].v = cv + fy * (1 - 2 * cv);
+        }
+        p->texture = wide->tex;
+        g_origDrawPoly(p, slot, a, z);
         return;
     }
     if (fullScreen) {
@@ -481,17 +534,17 @@ void __cdecl Hook_DrawPoly(Poly* p, int slot, int a, float z) {
     g_origDrawPoly(p, slot, a, z);
 }
 
-void __cdecl Hook_BeginScene() {
-    g_origBeginScene();
+// Runs right after DXPOLY_BeginScene has cleared the frame.
+void AfterBeginScene() {
     g_extraUsed = 0;
-    if (g_img.empty() || !g_inShell || game::Ref<int32_t>(kSoftwareRenderer) != 0 || !game::Ref<uint8_t>(kInScene))
+    if (g_bg.img.empty() || !g_inShell || game::Ref<int32_t>(kSoftwareRenderer) != 0 || !game::Ref<uint8_t>(kInScene))
         return;
     auto* dev = game::Ref<IDirect3DDevice7*>(kDevice);
-    if (!EnsureTexture(dev)) return;
+    if (!EnsureTexture(g_bg, dev)) return;
     const float w = static_cast<float>(game::Ref<int32_t>(kDxResX));
     const float h = static_cast<float>(game::Ref<int32_t>(kDxResY));
     // Fill the screen keeping the picture's aspect (crop the overflow evenly).
-    const float imgA = static_cast<float>(g_imgW) / g_imgH, scrA = w / h;
+    const float imgA = static_cast<float>(g_bg.w) / g_bg.h, scrA = w / h;
     // The whole picture is resampled into the texture, so it spans the full 0..1 range.
     float u0 = 0, u1 = 1, v0 = 0, v1 = 1;
     if (imgA > scrA) {
@@ -504,7 +557,7 @@ void __cdecl Hook_BeginScene() {
         v1 -= c;
     }
     reinterpret_cast<SetBlendFn>(kSetBlendMode)(0);
-    reinterpret_cast<SetTextureFn>(kSetTexture)(g_tex);
+    reinterpret_cast<SetTextureFn>(kSetTexture)(g_bg.tex);
     // Same brightness as the game's 2D art: PCPanel colour 128 through the brightness table (0xAC07BC).
     const DWORD lv = game::Ref<uint8_t>(0x00AC07BC + 0x80);
     const DWORD col = 0xFF000000 | (lv << 16) | (lv << 8) | lv;
@@ -514,6 +567,12 @@ void __cdecl Hook_BeginScene() {
                    {w - 0.5f, h - 0.5f, zf, 1.0f, col, u1, v1},
                    {-0.5f, h - 0.5f, zf, 1.0f, col, u0, v1}};
     dev->DrawPrimitive(D3DPT_TRIANGLEFAN, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, q, 4, 0);
+}
+
+// Used only if the AltTab module does not own the BeginScene hook.
+void __cdecl Hook_BeginScene() {
+    g_origBeginScene();
+    AfterBeginScene();
 }
 
 bool HookOne(uintptr_t addr, const uint8_t* prologue, size_t len, void* detour, void** orig, const char* name) {
@@ -548,11 +607,18 @@ bool Install(const std::string& iniPath) {
         CreateDirectoryA(g_dumpDir.c_str(), nullptr);
     }
     if (!S.layout) return true;
-    if (!S.background.empty() && S.background.find(':') == std::string::npos) {
+    GetPrivateProfileStringA("Display", "TitleBackground", "SpideyMod\\title_bg.bmp", buf, sizeof(buf), ini);
+    S.title = buf;
+    GetPrivateProfileStringA("Display", "LegalBackground", "SpideyMod\\legal_bg.bmp", buf, sizeof(buf), ini);
+    S.legal = buf;
+    for (std::string* path : {&S.background, &S.title, &S.legal}) {
+        if (path->empty() || path->find(':') != std::string::npos) continue;
         const size_t slash = iniPath.find_last_of("\\/");
-        S.background = (slash == std::string::npos ? std::string() : iniPath.substr(0, slash + 1)) + S.background;
+        *path = (slash == std::string::npos ? std::string() : iniPath.substr(0, slash + 1)) + *path;
     }
-    if (!S.background.empty()) LoadBmp(S.background);
+    if (!S.background.empty()) LoadBmp(g_bg, S.background);
+    if (!S.title.empty()) LoadBmp(g_title, S.title);
+    if (!S.legal.empty()) LoadBmp(g_legal, S.legal);
 
     bool ok = true;
     ok &= HookOne(kShellDoShell, kDoShellPrologue, sizeof(kDoShellPrologue), reinterpret_cast<void*>(&Hook_DoShell),
@@ -568,13 +634,18 @@ bool Install(const std::string& iniPath) {
     ok &= HookOne(kDrawMenuBox, kDrawMenuBoxPrologue, sizeof(kDrawMenuBoxPrologue),
                   reinterpret_cast<void*>(&Hook_DrawMenuBox), reinterpret_cast<void**>(&g_origDrawMenuBox),
                   "PShell_DrawMenuBox");
-    ok &= HookOne(kBeginScene, kBeginScenePrologue, sizeof(kBeginScenePrologue),
+    if (!alttab::SetAfterBeginScene(&AfterBeginScene))
+        ok &= HookOne(kBeginScene, kBeginScenePrologue, sizeof(kBeginScenePrologue),
                       reinterpret_cast<void*>(&Hook_BeginScene), reinterpret_cast<void**>(&g_origBeginScene),
                       "DXPOLY_BeginScene");
-    LOG("WideMenu: 4:3 menu layout on, background %s", g_img.empty() ? "from the game (full width)" : "replaced");
+    LOG("WideMenu: 4:3 menu layout on, background %s", g_bg.img.empty() ? "from the game (full width)" : "replaced");
     return ok;
 }
 
-void Uninstall() { ReleaseTexture(); }
+void Uninstall() {
+    ReleaseTexture(g_bg);
+    ReleaseTexture(g_title);
+    ReleaseTexture(g_legal);
+}
 
 }  // namespace widemenu

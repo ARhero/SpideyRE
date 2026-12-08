@@ -45,6 +45,22 @@ node tools\make_menu_bg.mjs <game>\SpideyMod\menubg_dump_0.bmp 2560 1440 <game>\
 
 Without the file the game's own background is stretched to the screen width.
 
+The title screen (PRESS ENTER) and the legal/copyright screen before it can also be replaced with
+widescreen art: put 24/32-bit BMPs at `SpideyMod\title_bg.bmp` and `SpideyMod\legal_bg.bmp` (any
+size, cropped to fill the screen). Without them those screens stay 4:3 in the middle of the screen.
+They are recognised by their content (`Title.bmp` / `LegalPC.bmp` in `data.pkr`).
+
+`tools\compose_title.ps1` builds both from your own art: a 16:9 city picture with nothing on it,
+and a folder with transparent `spiderman.png` and `logo.png` cut-outs. It draws the web, the
+PRESS ENTER text and the copyright text itself. No art is kept in this repository.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\compose_title.ps1 -Background <city.png> -Art <folder> -Out <folder>
+```
+
+Then copy `title_bg.bmp` and `legal_bg.bmp` from `-Out` into `<game>\SpideyMod`.
+`tools\pkr_list.mjs <game>\data.pkr Title.bmp <folder>` extracts the game's original screens for reference.
+
 ## Uninstall
 
 Delete `dinput8.dll`, `dinput8.pdb`, `SpideyMod.ini`, `SpideyMod.log` and the `SpideyMod` folder from the game folder.

@@ -10,6 +10,9 @@ bool Install();
 // Restores lost DirectDraw surfaces so Alt+Tab does not close the game (always on).
 namespace alttab {
 bool Install();
+// alttab owns the DXPOLY_BeginScene hook (MinHook allows one per function); modules that draw right
+// after BeginScene register here. Returns false if that hook is not active.
+bool SetAfterBeginScene(void (*fn)());
 }
 
 namespace hooktest {
