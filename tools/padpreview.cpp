@@ -26,6 +26,8 @@ bool PngClsid(CLSID& id) {
 int main(int argc, char** argv) {
     using namespace Gdiplus;
     const std::string dir = argc > 1 ? argv[1] : ".";
+    // Optional second argument: an image to put behind the picture, such as the menu art.
+    const std::string backdrop = argc > 2 ? argv[2] : "";
     GdiplusStartupInput in;
     ULONG_PTR token;
     GdiplusStartup(&token, &in, nullptr);
@@ -41,10 +43,15 @@ int main(int argc, char** argv) {
                       {controller::PadLayout::kLeftStick, "Move"}, {controller::PadLayout::kRightStick, "Camera"}};
         std::vector<uint32_t> argb;
         if (!padscreen::Render(L, argb)) return 2;
-        // Composite over a mid-grey so the transparent parts are visible.
+        // Composite over the backdrop, or a dull red so the transparent parts are visible.
         Bitmap out(padscreen::kW, padscreen::kH, PixelFormat32bppARGB);
         Graphics g(&out);
         g.Clear(Color(255, 90, 40, 40));
+        if (!backdrop.empty()) {
+            std::wstring wb(backdrop.begin(), backdrop.end());
+            Bitmap bg(wb.c_str());
+            if (bg.GetLastStatus() == Ok) g.DrawImage(&bg, 0, 0, padscreen::kW, padscreen::kH);
+        }
         Bitmap pic(padscreen::kW, padscreen::kH, padscreen::kW * 4, PixelFormat32bppARGB,
                    reinterpret_cast<BYTE*>(argb.data()));
         g.DrawImage(&pic, 0, 0);

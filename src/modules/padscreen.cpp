@@ -109,6 +109,26 @@ struct Element {
 
 Color Rgb(BYTE r, BYTE g, BYTE b, BYTE a = 255) { return Color(a, r, g, b); }
 
+// Palette taken from the game's menu art (menubg): deep indigo with scanlines, the spider emblem
+// in dark maroon with a red rim, and the glowing violet ring of the centre oval.
+namespace pal {
+const Color Panel() { return Rgb(16, 10, 48, 205); }
+const Color Scan() { return Rgb(0, 0, 0, 46); }
+const Color Ring() { return Rgb(124, 92, 255); }       // violet ring / lines
+const Color RingGlow() { return Rgb(124, 92, 255, 60); }
+const Color RingDark() { return Rgb(58, 40, 150); }
+const Color Lilac() { return Rgb(186, 172, 255); }     // secondary text, line dots
+const Color Ink() { return Rgb(10, 4, 28, 235); }      // text outline
+const Color Body() { return Rgb(84, 18, 22); }         // emblem maroon
+const Color BodyDark() { return Rgb(34, 6, 10); }
+const Color Rim() { return Rgb(176, 32, 42); }         // emblem red rim
+const Color RimGlow() { return Rgb(200, 30, 40, 55); }
+const Color Part() { return Rgb(58, 12, 16); }
+const Color PartLight() { return Rgb(96, 24, 30); }
+const Color PartEdge() { return Rgb(146, 30, 38); }
+const Color Hole() { return Rgb(26, 5, 8); }
+}  // namespace pal
+
 void RoundRect(GraphicsPath& p, float x, float y, float w, float h, float r) {
     r = std::min(r, std::min(w, h) / 2);
     p.AddArc(x, y, 2 * r, 2 * r, 180, 90);
@@ -141,7 +161,7 @@ void Text(Graphics& g, const std::wstring& s, float x, float y, float size, int 
     fmt.SetLineAlignment(StringAlignmentCenter);
     GraphicsPath path;
     path.AddString(s.c_str(), -1, fam, style, size, PointF(x, y), &fmt);
-    Pen stroke(Rgb(10, 10, 14, 230), size * 0.16f);
+    Pen stroke(pal::Ink(), size * 0.18f);
     stroke.SetLineJoin(LineJoinRound);
     g.DrawPath(&stroke, &path);
     SolidBrush b(fill);
@@ -155,18 +175,18 @@ std::wstring Widen(const std::string& s) {
 }
 
 void DrawStick(Graphics& g, float x, float y) {
-    SolidBrush ring(Rgb(22, 22, 26));
-    SolidBrush cap(Rgb(58, 58, 66));
-    Pen edge(Rgb(120, 120, 132), 2.0f);
+    SolidBrush ring(pal::Hole());
+    SolidBrush cap(pal::PartLight());
+    Pen edge(pal::PartEdge(), 2.0f);
     Circle(g, ring, &edge, x, y, 34);
     Circle(g, cap, nullptr, x, y, 24);
-    Pen groove(Rgb(80, 80, 90), 2.0f);
+    Pen groove(pal::Part(), 2.0f);
     g.DrawEllipse(&groove, x - 17, y - 17, 34.0f, 34.0f);
 }
 
 void DrawDPad(Graphics& g, float x, float y) {
-    SolidBrush b(Rgb(48, 48, 55));
-    Pen edge(Rgb(120, 120, 132), 2.0f);
+    SolidBrush b(pal::Part());
+    Pen edge(pal::PartEdge(), 2.0f);
     GraphicsPath p;
     RoundRect(p, x - 13, y - 40, 26, 80, 5);
     RoundRect(p, x - 40, y - 13, 80, 26, 5);
@@ -175,7 +195,7 @@ void DrawDPad(Graphics& g, float x, float y) {
     // Outline the union: draw both, then cover the inner crossing.
     g.DrawPath(&edge, &p);
     g.FillRectangle(&b, x - 11.5f, y - 11.5f, 23.0f, 23.0f);
-    SolidBrush arrow(Rgb(140, 140, 150));
+    SolidBrush arrow(pal::Lilac());
     PointF up[] = {PointF(x, y - 33), PointF(x - 6, y - 24), PointF(x + 6, y - 24)};
     PointF dn[] = {PointF(x, y + 33), PointF(x - 6, y + 24), PointF(x + 6, y + 24)};
     PointF lf[] = {PointF(x - 33, y), PointF(x - 24, y - 6), PointF(x - 24, y + 6)};
@@ -188,8 +208,8 @@ void DrawDPad(Graphics& g, float x, float y) {
 
 // Face button i (0 bottom, 1 right, 2 left, 3 top) at (x, y).
 void DrawFace(Graphics& g, bool ps, int i, float x, float y) {
-    SolidBrush body(Rgb(30, 30, 35));
-    Pen edge(Rgb(120, 120, 132), 2.0f);
+    SolidBrush body(pal::Hole());
+    Pen edge(pal::PartEdge(), 2.0f);
     Circle(g, body, &edge, x, y, 19);
     if (!ps) {
         static const wchar_t* kLetters[] = {L"A", L"B", L"X", L"Y"};
@@ -228,11 +248,11 @@ void DrawFace(Graphics& g, bool ps, int i, float x, float y) {
 // Draws the pad and returns where each element's callout line should start.
 std::vector<Element> DrawPad(Graphics& g, bool ps, float cx, float cy) {
     std::vector<Element> el;
-    Pen edge(Rgb(150, 150, 162), 3.0f);
+    Pen edge(pal::Rim(), 3.0f);
     edge.SetLineJoin(LineJoinRound);
-    Pen thin(Rgb(120, 120, 132), 2.0f);
-    SolidBrush trigger(Rgb(44, 44, 50));
-    SolidBrush bumper(Rgb(56, 56, 64));
+    Pen thin(pal::PartEdge(), 2.0f);
+    SolidBrush trigger(pal::Part());
+    SolidBrush bumper(pal::PartLight());
 
     // Triggers and bumpers sit behind the top edge.
     for (int side = -1; side <= 1; side += 2) {
@@ -255,7 +275,11 @@ std::vector<Element> DrawPad(Graphics& g, bool ps, float cx, float cy) {
         PointF(cx - 258, cy + 84),  PointF(cx - 246, cy - 20),  PointF(cx - 218, cy - 98)};
     GraphicsPath body;
     body.AddClosedCurve(outline, static_cast<int>(sizeof(outline) / sizeof(outline[0])), 0.45f);
-    LinearGradientBrush shade(PointF(cx, cy - 130), PointF(cx, cy + 180), Rgb(62, 62, 70), Rgb(26, 26, 30));
+    LinearGradientBrush shade(PointF(cx, cy - 130), PointF(cx, cy + 180), pal::Body(), pal::BodyDark());
+    // A soft red halo round the body, like the emblem's rim on the menu art.
+    Pen halo(pal::RimGlow(), 12.0f);
+    halo.SetLineJoin(LineJoinRound);
+    g.DrawPath(&halo, &body);
     g.FillPath(&shade, &body);
     g.DrawPath(&edge, &body);
 
@@ -267,27 +291,27 @@ std::vector<Element> DrawPad(Graphics& g, bool ps, float cx, float cy) {
         lsx = cx - 68;
         lsy = cy + 48;
         // Touchpad and the small buttons beside it.
-        SolidBrush pad(Rgb(40, 40, 46));
+        SolidBrush pad(pal::Part());
         FillRound(g, pad, &thin, cx - 78, cy - 112, 156, 86, 12);
-        SolidBrush smallBtn(Rgb(70, 70, 80));
+        SolidBrush smallBtn(pal::PartLight());
         FillRound(g, smallBtn, nullptr, cx - 112, cy - 112, 14, 26, 6);
         FillRound(g, smallBtn, nullptr, cx + 98, cy - 112, 14, 26, 6);
         // Share / Create (and touchpad click), Options: up past the bumpers' inner ends.
         el.push_back({8, cx - 105, cy - 99, 7, Route::Top, cx - 86});
         el.push_back({9, cx + 105, cy - 99, 7, Route::Top, cx + 86});
-        SolidBrush logo(Rgb(80, 80, 92));
+        SolidBrush logo(pal::PartLight());
         Circle(g, logo, nullptr, cx, cy + 10, 9);
     } else {
         lsx = cx - 125;
         lsy = cy - 38;
         dpx = cx - 68;
         dpy = cy + 48;
-        SolidBrush smallBtn(Rgb(70, 70, 80));
+        SolidBrush smallBtn(pal::PartLight());
         Circle(g, smallBtn, &thin, cx - 46, cy - 46, 10);
         Circle(g, smallBtn, &thin, cx + 46, cy - 46, 10);
         el.push_back({8, cx - 46, cy - 46, 10, Route::Top});  // Back / View
         el.push_back({9, cx + 46, cy - 46, 10, Route::Top});  // Start / Menu
-        SolidBrush logo(Rgb(80, 80, 92));
+        SolidBrush logo(pal::PartLight());
         Circle(g, logo, &thin, cx, cy - 86, 17);
     }
     DrawDPad(g, dpx, dpy);
@@ -342,13 +366,32 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
     g.SetTextRenderingHint(TextRenderingHintAntiAlias);
     g.Clear(Color(0, 0, 0, 0));
 
-    // Dark panel so the picture reads over the menu art.
-    SolidBrush panel(Rgb(8, 8, 12, 175));
-    Pen panelEdge(Rgb(200, 30, 40, 220), 3.0f);
-    FillRound(g, panel, &panelEdge, 24, 24, kW - 48.0f, kH - 48.0f, 26);
+    // Indigo panel with the menu art's scanlines and a glowing violet ring for an edge.
+    GraphicsPath panelPath;
+    RoundRect(panelPath, 24, 24, kW - 48.0f, kH - 48.0f, 26);
+    SolidBrush panel(pal::Panel());
+    g.FillPath(&panel, &panelPath);
+    {
+        Region clip(&panelPath);
+        g.SetClip(&clip);
+        SolidBrush scan(pal::Scan());
+        for (int y = 24; y < kH - 24; y += 6) g.FillRectangle(&scan, 24, y + 3, kW - 48, 3);
+        g.ResetClip();
+    }
+    Pen panelGlow(pal::RingGlow(), 12.0f);
+    g.DrawPath(&panelGlow, &panelPath);
+    Pen panelEdge(pal::Ring(), 3.0f);
+    g.DrawPath(&panelEdge, &panelPath);
+    Pen panelInner(pal::RingDark(), 1.5f);
+    FillRound(g, SolidBrush(Color(0, 0, 0, 0)), &panelInner, 34, 34, kW - 68.0f, kH - 68.0f, 18);
 
-    Text(g, L"CONTROLLER", kW / 2.0f, 74, 46, FontStyleBold, StringAlignmentCenter, Rgb(255, 255, 255));
-    Text(g, Widen(L.name), kW / 2.0f, 118, 24, FontStyleRegular, StringAlignmentCenter, Rgb(255, 196, 64));
+    // Title on a maroon band with a red rim, like the spider emblem.
+    SolidBrush band(pal::Body());
+    Pen bandEdge(pal::Rim(), 2.5f);
+    FillRound(g, band, &bandEdge, kW / 2.0f - 210, 46, 420, 58, 12);
+    Text(g, L"CONTROLLER", kW / 2.0f, 76, 44, FontStyleBold | FontStyleItalic, StringAlignmentCenter,
+         Rgb(255, 255, 255));
+    Text(g, Widen(L.name), kW / 2.0f, 128, 22, FontStyleRegular, StringAlignmentCenter, pal::Lilac());
 
     const float cx = kW / 2.0f, cy = 420;
     std::vector<Element> el = DrawPad(g, L.playstation, cx, cy);
@@ -383,9 +426,11 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
     std::sort(left.begin(), left.end(), byKey);
     std::sort(right.begin(), right.end(), byKey);
 
-    Pen line(Rgb(220, 40, 50), 2.5f);
+    Pen line(pal::Ring(), 2.5f);
     line.SetLineJoin(LineJoinRound);
-    SolidBrush dot(Rgb(255, 70, 80));
+    Pen lineGlow(pal::RingGlow(), 8.0f);
+    lineGlow.SetLineJoin(LineJoinRound);
+    SolidBrush dot(pal::Lilac());
     // Start point: on the element's rim, facing the first waypoint.
     auto rim = [](const Element& e, float tx, float ty) {
         const float dx = tx - e.x, dy = ty - e.y, d = std::sqrt(dx * dx + dy * dy);
@@ -410,12 +455,13 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
             }
             pts.push_back(PointF(elbow, ys[i]));
             pts.push_back(PointF(col, ys[i]));
+            g.DrawLines(&lineGlow, pts.data(), static_cast<INT>(pts.size()));
             g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
             Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
             const StringAlignment a = side == 0 ? StringAlignmentFar : StringAlignmentNear;
             const float tx = side == 0 ? col - 8 : col + 8;
             Text(g, r.label, tx, ys[i] - 9, 25, FontStyleBold, a, Rgb(255, 255, 255));
-            Text(g, r.button, tx, ys[i] + 15, 17, FontStyleRegular, a, Rgb(170, 170, 185));
+            Text(g, r.button, tx, ys[i] + 15, 17, FontStyleRegular, a, pal::Lilac());
         }
     }
     // Centre buttons: a line straight up, the label above it, leaning away from the centre.
@@ -431,19 +477,20 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
             pts.push_back(rim(r.e, vx, lineTop));
         }
         pts.push_back(PointF(vx, lineTop));
+        g.DrawLines(&lineGlow, pts.data(), static_cast<INT>(pts.size()));
         g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
         Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
         const bool l = r.e.x < cx;
         const StringAlignment al = l ? StringAlignmentFar : StringAlignmentNear;
         const float tx = l ? vx + 10 : vx - 10;
         Text(g, r.label, tx, lineTop - 40, 25, FontStyleBold, al, Rgb(255, 255, 255));
-        Text(g, r.button, tx, lineTop - 16, 17, FontStyleRegular, al, Rgb(170, 170, 185));
+        Text(g, r.button, tx, lineTop - 16, 17, FontStyleRegular, al, pal::Lilac());
     }
 
     const std::wstring back = L.playstation ? L"Circle" : L"B";
     Text(g, L"Buttons are set in SpideyMod.ini under [ControllerMapping]", kW / 2.0f, 680, 20, FontStyleRegular,
-         StringAlignmentCenter, Rgb(200, 200, 210));
-    Text(g, back + L" or Esc: back", kW / 2.0f, 708, 20, FontStyleBold, StringAlignmentCenter, Rgb(255, 196, 64));
+         StringAlignmentCenter, pal::Lilac());
+    Text(g, back + L" or Esc: back", kW / 2.0f, 708, 20, FontStyleBold, StringAlignmentCenter, Rgb(255, 255, 255));
 
     BitmapData d{};
     Rect all(0, 0, kW, kH);
