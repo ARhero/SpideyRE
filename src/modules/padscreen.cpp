@@ -65,6 +65,17 @@ constexpr uintptr_t kDevice = 0x006B791C;
 constexpr uintptr_t kSoftwareRenderer = 0x006B78F8;
 constexpr uintptr_t kDxResX = 0x006B78E4;
 constexpr uintptr_t kDxResY = 0x006B78E8;
+// Shell 2D drawing, all in the 512x240 virtual space (queued, drawn at the end of the frame).
+constexpr uintptr_t kDrawBackground = 0x0048DA90;  // Shell_DrawBackground: menubg, full screen
+constexpr uintptr_t kTitleBar = 0x0048D9C0;     // Shell_DrawTitleBar(x, y, text, 1, 0, 0x96, -0x15, 0x1d)
+constexpr uintptr_t kEase = 0x0047A570;         // int (current, target): the title's slide-in
+constexpr uintptr_t kFontReset = 0x0047A370;    // menu font sp_fnt00.fnt, default depth
+constexpr uintptr_t kTextAlign = 0x00458610;    // (u8) 0 centre, 1 left, 2 right
+constexpr uintptr_t kTextColour = 0x00458640;   // (r, g, b, 0); 0x80 = full
+constexpr uintptr_t kTextShadow = 0x00458670;   // (r, g, b)
+constexpr uintptr_t kTextWidth = 0x004586C0;    // int (const char*), virtual px
+constexpr uintptr_t kDrawText = 0x00458700;     // (x, y, const char*, 0, 0x1000)
+constexpr uintptr_t kMenuBox = 0x0047A700;      // PShell_DrawMenuBox(x, y, w, h, fill, style, 0, 0)
 constexpr uint32_t kTrigSelect = 0x10010;
 constexpr uint32_t kTrigBack = 0x20220;
 
@@ -75,6 +86,14 @@ using Int3Fn = void(__cdecl*)(int, int, int);
 using TrigFn = char(__cdecl*)(uint32_t, int, int);
 using PtrFn = void(__cdecl*)(void*);
 using ConfigFn = void(__cdecl*)(char);
+using TitleFn = void(__cdecl*)(int, int, const char*, int, int, int, int, int);
+using EaseFn = int(__cdecl*)(int, int);
+using AlignFn = void(__cdecl*)(int);
+using ColourFn = void(__cdecl*)(int, int, int, int);
+using ShadowFn = void(__cdecl*)(int, int, int);
+using WidthFn = int(__cdecl*)(const char*);
+using TextFn = int(__cdecl*)(int, int, const char*, int, int);
+using BoxFn = void(__cdecl*)(int, int, int, int, int, int, int, int);
 ConfigFn g_origConfig = nullptr;
 
 template <typename F>
@@ -112,11 +131,8 @@ Color Rgb(BYTE r, BYTE g, BYTE b, BYTE a = 255) { return Color(a, r, g, b); }
 // Palette taken from the game's menu art (menubg): deep indigo with scanlines, the spider emblem
 // in dark maroon with a red rim, and the glowing violet ring of the centre oval.
 namespace pal {
-const Color Panel() { return Rgb(16, 10, 48, 205); }
-const Color Scan() { return Rgb(0, 0, 0, 46); }
 const Color Ring() { return Rgb(124, 92, 255); }       // violet ring / lines
 const Color RingGlow() { return Rgb(124, 92, 255, 60); }
-const Color RingDark() { return Rgb(58, 40, 150); }
 const Color Lilac() { return Rgb(186, 172, 255); }     // secondary text, line dots
 const Color Ink() { return Rgb(10, 4, 28, 235); }      // text outline
 const Color Body() { return Rgb(84, 18, 22); }         // emblem maroon
@@ -166,12 +182,6 @@ void Text(Graphics& g, const std::wstring& s, float x, float y, float size, int 
     g.DrawPath(&stroke, &path);
     SolidBrush b(fill);
     g.FillPath(&b, &path);
-}
-
-std::wstring Widen(const std::string& s) {
-    std::wstring w;
-    for (char c : s) w += static_cast<wchar_t>(static_cast<unsigned char>(c));
-    return w;
 }
 
 void DrawStick(Graphics& g, float x, float y) {
@@ -259,9 +269,15 @@ std::vector<Element> DrawPad(Graphics& g, bool ps, float cx, float cy) {
         const float x = cx + side * 160.0f;
         FillRound(g, trigger, &thin, x - 42, cy - 196, 84, 46, 14);
         FillRound(g, bumper, &thin, x - 58, cy - 152, 116, 28, 12);
+        // Their names, as printed on a real pad (the labels beside the pad say what they do).
+        const bool l = side < 0;
+        Text(g, ps ? (l ? L"L2" : L"R2") : (l ? L"LT" : L"RT"), x - side * 14.0f, cy - 175, 22, FontStyleBold, StringAlignmentCenter,
+             pal::Lilac());
+        Text(g, ps ? (l ? L"L1" : L"R1") : (l ? L"LB" : L"RB"), x - side * 30.0f, cy - 137, 17, FontStyleBold,
+             StringAlignmentCenter, pal::Lilac());
     }
-    el.push_back({6, cx - 160, cy - 180, 0});  // LT / L2
-    el.push_back({7, cx + 160, cy - 180, 0});  // RT / R2
+    el.push_back({6, cx - 186, cy - 176, 0});  // LT / L2 (outer half; the name is on the inner half)
+    el.push_back({7, cx + 186, cy - 176, 0});  // RT / R2
     el.push_back({4, cx - 185, cy - 138, 0});  // LB / L1
     el.push_back({5, cx + 185, cy - 138, 0});  // RB / R1
 
@@ -359,47 +375,45 @@ void Spread(std::vector<float>& y, float gap, float top, float bottom) {
     }
 }
 
-bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
+// The labels, boxes and title are drawn by the game itself (menu font sp_fnt00.fnt and the blue
+// menu-box band), in its 512x240 virtual space; the picture only has the pad and the lines.
+struct GameText {
+    float x, y;        // virtual px; y is the line the text sits on (glyphs span about y-11 .. y+1)
+    std::string text;
+    int align;         // 0 centre, 1 left, 2 right (the game's own values)
+    int colour;        // 0 menu item, 1 white
+    bool boxed;        // own menu box sized to the text
+};
+struct GameBox {
+    float x, y, w, h;  // virtual px
+};
+struct Overlay {
+    std::vector<GameText> texts;
+    std::vector<GameBox> boxes;
+};
+constexpr float kVX = 512.0f / kW, kVY = 240.0f / kH;  // picture px -> virtual px
+constexpr float kTextDrop = 5.0f;  // virtual px from a line's y to the text's y, so the text centres on it
+
+std::string Lower(const std::string& s) {
+    std::string o = s;
+    for (char& c : o) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return o;
+}
+
+bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay& ov) {
     Bitmap bmp(kW, kH, PixelFormat32bppARGB);
     Graphics g(&bmp);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetTextRenderingHint(TextRenderingHintAntiAlias);
     g.Clear(Color(0, 0, 0, 0));
-
-    // Indigo panel with the menu art's scanlines and a glowing violet ring for an edge.
-    GraphicsPath panelPath;
-    RoundRect(panelPath, 24, 24, kW - 48.0f, kH - 48.0f, 26);
-    SolidBrush panel(pal::Panel());
-    g.FillPath(&panel, &panelPath);
-    {
-        Region clip(&panelPath);
-        g.SetClip(&clip);
-        SolidBrush scan(pal::Scan());
-        for (int y = 24; y < kH - 24; y += 6) g.FillRectangle(&scan, 24, y + 3, kW - 48, 3);
-        g.ResetClip();
-    }
-    Pen panelGlow(pal::RingGlow(), 12.0f);
-    g.DrawPath(&panelGlow, &panelPath);
-    Pen panelEdge(pal::Ring(), 3.0f);
-    g.DrawPath(&panelEdge, &panelPath);
-    Pen panelInner(pal::RingDark(), 1.5f);
-    FillRound(g, SolidBrush(Color(0, 0, 0, 0)), &panelInner, 34, 34, kW - 68.0f, kH - 68.0f, 18);
-
-    // Title on a maroon band with a red rim, like the spider emblem.
-    SolidBrush band(pal::Body());
-    Pen bandEdge(pal::Rim(), 2.5f);
-    FillRound(g, band, &bandEdge, kW / 2.0f - 210, 46, 420, 58, 12);
-    Text(g, L"CONTROLLER", kW / 2.0f, 76, 44, FontStyleBold | FontStyleItalic, StringAlignmentCenter,
-         Rgb(255, 255, 255));
-    Text(g, Widen(L.name), kW / 2.0f, 128, 22, FontStyleRegular, StringAlignmentCenter, pal::Lilac());
+    ov = Overlay{};
 
     const float cx = kW / 2.0f, cy = 420;
     std::vector<Element> el = DrawPad(g, L.playstation, cx, cy);
 
     struct Row {
         Element e;
-        std::wstring label;
-        std::wstring button;
+        std::string label;
         float key = 0;
     };
     std::vector<Row> left, right, top;
@@ -407,7 +421,7 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
     for (const auto& c : L.callouts) {
         for (const Element& e : el) {
             if (e.id != c.element) continue;
-            Row r{e, Widen(c.text), ButtonName(L.playstation, c.element)};
+            Row r{e, Lower(c.text)};
             if (e.route == Route::Top) {
                 top.push_back(r);
             } else {
@@ -439,12 +453,13 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
     };
     for (int side = 0; side < 2; ++side) {
         std::vector<Row>& rows = side == 0 ? left : right;
+        if (rows.empty()) continue;
         std::vector<float> ys;
         for (const Row& r : rows) ys.push_back(r.e.y);
-        Spread(ys, 50, 190, 650);
+        Spread(ys, 46, 196, 640);
+        const float col = side == 0 ? colL : colR;
         for (size_t i = 0; i < rows.size(); ++i) {
             const Row& r = rows[i];
-            const float col = side == 0 ? colL : colR;
             const float elbow = side == 0 ? col + 26 : col - 26;
             std::vector<PointF> pts;
             if (r.e.route == Route::SideLevel) {
@@ -458,10 +473,17 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
             g.DrawLines(&lineGlow, pts.data(), static_cast<INT>(pts.size()));
             g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
             Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
-            const StringAlignment a = side == 0 ? StringAlignmentFar : StringAlignmentNear;
-            const float tx = side == 0 ? col - 8 : col + 8;
-            Text(g, r.label, tx, ys[i] - 9, 25, FontStyleBold, a, Rgb(255, 255, 255));
-            Text(g, r.button, tx, ys[i] + 15, 17, FontStyleRegular, a, pal::Lilac());
+            const float tx = side == 0 ? col * kVX - 10 : col * kVX + 10;
+            ov.texts.push_back({tx, ys[i] * kVY + kTextDrop, r.label, side == 0 ? 2 : 1, 0, false});
+        }
+        // A band behind each run of neighbouring rows, ending where the lines meet it.
+        const float bx = side == 0 ? 10.0f : col * kVX + 4, bw = side == 0 ? col * kVX - 4 - bx : 502.0f - bx;
+        for (size_t i = 0; i < ys.size();) {
+            size_t j = i;
+            while (j + 1 < ys.size() && ys[j + 1] - ys[j] < 60) ++j;
+            const float top0 = ys[i] * kVY - 9, bottom = ys[j] * kVY + 9;
+            ov.boxes.push_back({bx, top0, bw, bottom - top0});
+            i = j + 1;
         }
     }
     // Centre buttons: a line straight up, the label above it, leaning away from the centre.
@@ -481,16 +503,14 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
         g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
         Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
         const bool l = r.e.x < cx;
-        const StringAlignment al = l ? StringAlignmentFar : StringAlignmentNear;
-        const float tx = l ? vx + 10 : vx - 10;
-        Text(g, r.label, tx, lineTop - 40, 25, FontStyleBold, al, Rgb(255, 255, 255));
-        Text(g, r.button, tx, lineTop - 16, 17, FontStyleRegular, al, pal::Lilac());
+        const float tx = l ? vx * kVX + 6 : vx * kVX - 6;
+        ov.texts.push_back({tx, lineTop * kVY - 6, r.label, l ? 2 : 1, 0, true});
     }
 
-    const std::wstring back = L.playstation ? L"Circle" : L"B";
-    Text(g, L"Buttons are set in SpideyMod.ini under [ControllerMapping]", kW / 2.0f, 680, 20, FontStyleRegular,
-         StringAlignmentCenter, pal::Lilac());
-    Text(g, back + L" or Esc: back", kW / 2.0f, 708, 20, FontStyleBold, StringAlignmentCenter, Rgb(255, 255, 255));
+    const std::string back = L.playstation ? "circle" : "b";
+    ov.texts.push_back({256, 207, Lower(L.name), 0, 1, false});
+    ov.texts.push_back({256, 219, "change buttons in spideymod.ini", 0, 0, false});
+    ov.texts.push_back({256, 231, back + " or esc: back", 0, 0, false});
 
     BitmapData d{};
     Rect all(0, 0, kW, kH);
@@ -574,14 +594,48 @@ void DrawPicture(IDirectDrawSurface7* tex) {
               {x0 + qw, y0, z, 1, col, 1, 0},
               {x0 + qw, y0 + qh, z, 1, col, 1, v1},
               {x0, y0 + qh, z, 1, col, 0, v1}};
+    // No depth test or write: the game's boxes and text are drawn after this, at the end of the frame.
+    DWORD zEnable = 0, zWrite = 0;
+    dev->GetRenderState(D3DRENDERSTATE_ZENABLE, &zEnable);
+    dev->GetRenderState(D3DRENDERSTATE_ZWRITEENABLE, &zWrite);
+    dev->SetRenderState(D3DRENDERSTATE_ZENABLE, FALSE);
+    dev->SetRenderState(D3DRENDERSTATE_ZWRITEENABLE, FALSE);
     dev->DrawPrimitive(D3DPT_TRIANGLEFAN, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, q, 4, 0);
+    dev->SetRenderState(D3DRENDERSTATE_ZENABLE, zEnable);
+    dev->SetRenderState(D3DRENDERSTATE_ZWRITEENABLE, zWrite);
     Fn<PtrFn>(kSetTexture)(nullptr);
     Fn<IntFn>(kSetBlendMode)(0);
 }
 
+// The title, menu boxes and labels, with the game's own menu drawing.
+void DrawOverlay(const Overlay& ov, int titleX) {
+    Fn<TitleFn>(kTitleBar)(titleX, 0x19, "controller", 1, 0, 0x96, -0x15, 0x1d);
+    Fn<VoidFn>(kFontReset)();
+    for (const GameBox& b : ov.boxes)
+        Fn<BoxFn>(kMenuBox)(int(b.x + 0.5f), int(b.y + 0.5f), int(b.w + 0.5f), int(b.h + 0.5f), 1, 0, 0, 0);
+    for (const GameText& t : ov.texts) {
+        if (t.boxed) {
+            const int w = Fn<WidthFn>(kTextWidth)(t.text.c_str());
+            const int x = t.align == 2 ? int(t.x) - w : t.align == 1 ? int(t.x) : int(t.x) - w / 2;
+            Fn<BoxFn>(kMenuBox)(x - 2, int(t.y) - 14, w + 4, 18, 1, 0, 0, 0);
+        }
+        Fn<AlignFn>(kTextAlign)(t.align);
+        if (t.colour == 1) {
+            Fn<ColourFn>(kTextColour)(0x80, 0x80, 0x80, 0);
+            Fn<ShadowFn>(kTextShadow)(0x45, 0x3C, 0x6B);
+        } else {
+            Fn<ColourFn>(kTextColour)(0x45, 0x3C, 0x6B, 0);  // the menus' item colours
+            Fn<ShadowFn>(kTextShadow)(0x28, 0x23, 0x3E);
+        }
+        Fn<TextFn>(kDrawText)(int(t.x + 0.5f), int(t.y + 0.5f), t.text.c_str(), 0, 0x1000);
+    }
+    Fn<AlignFn>(kTextAlign)(0);
+}
+
 // ---------------------------------------------------------------- screen
-void RunScreen(IDirectDrawSurface7* tex) {
+void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
     bool done = false;
+    int titleX = 0;
     while (!done) {
         Fn<VoidFn>(kFrameA)();
         Fn<VoidFn>(kFrameB)();
@@ -589,7 +643,10 @@ void RunScreen(IDirectDrawSurface7* tex) {
         const uint32_t frame = game::Ref<uint32_t>(kFrameCounter);
         const bool alt = game::Ref<uint8_t>(kAltRenderer) != 0;
         if (!alt) Fn<Int2Fn>(kBeginFrame)(1, -1);
+        Fn<VoidFn>(kDrawBackground)();
         if (game::Ref<int32_t>(kSoftwareRenderer) == 0) DrawPicture(tex);
+        DrawOverlay(ov, titleX);
+        titleX = Fn<EaseFn>(kEase)(titleX, 0x80);
         if (alt) Fn<IntFn>(kEndFrameAlt)(1);
         Fn<VoidFn>(kPadUpdate)();
         if (game::Ref<uint32_t>(kQuit) != 0) return;
@@ -631,14 +688,15 @@ void __cdecl Hook_Config(char keyboard) {
         }
     }
     std::vector<uint32_t> argb;
-    IDirectDrawSurface7* tex = Render(layout, argb) ? MakeTexture(dev, argb) : nullptr;
+    Overlay ov;
+    IDirectDrawSurface7* tex = Render(layout, argb, ov) ? MakeTexture(dev, argb) : nullptr;
     if (!tex) {
         g_origConfig(keyboard);
         return;
     }
     LOG("PadScreen: showing the %s picture (%u callouts)", layout.playstation ? "PlayStation" : "Xbox",
         static_cast<unsigned>(layout.callouts.size()));
-    RunScreen(tex);
+    RunScreen(tex, ov);
     tex->Release();
 }
 
