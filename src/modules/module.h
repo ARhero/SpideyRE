@@ -44,4 +44,6 @@ namespace widemenu {
 bool Install(const std::string& iniPath);
 void Uninstall();
 bool InShell();
+// The name being typed while Shell_InputName runs (8 chars, '.' = empty), or nullptr.
+char* NameBuffer();
 }

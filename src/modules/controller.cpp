@@ -337,6 +337,111 @@ void ReleaseAllButtons() {
     g_rightValid = false;
 }
 
+// ---------------------------------------------------------------- name entry
+// Shell_InputName (0x48DC10, the save-name / cheat-entry screen) only takes letters from the keyboard:
+// every frame it asks PCINPUT_IsKeyPressed(key, 1) about all 256 keys and keeps those whose name in the
+// game's key-name table is one letter or digit, BACK or SPACE. While it runs, the D-pad types by
+// answering that scan with one key per frame:
+//   Up / Down  change the last letter (A-Z, 0-9, space); on an empty name, type A / Z
+//   Right      add a letter (A)
+//   Left       delete the last letter
+// A finishes and B cancels, as before.
+constexpr uintptr_t kInputNameBegin = 0x0048DC10;
+constexpr uintptr_t kInputNameEnd = 0x0048E520;
+constexpr uintptr_t kKeyNames = 0x00562FF4;  // const char*[256]: DirectInput key code -> key name
+const char kNameChars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
+constexpr int kNumNameChars = sizeof(kNameChars) - 1;
+uint8_t g_charKey[128] = {};  // character -> key code (0 = none)
+uint8_t g_backKey = 0;
+bool g_keyNamesRead = false;
+DWORD g_nameScanTick = 0;  // last time Shell_InputName scanned the keys
+uint8_t g_injectKey = 0;   // key reported as just pressed to this frame's scan
+uint8_t g_nameQueue[4] = {};
+int g_nameQueued = 0;
+char g_typedLast = 0;      // last letter we typed (used when the name buffer is not known)
+DWORD g_repeatAt = 0;
+
+void ReadKeyNames() {
+    if (g_keyNamesRead) return;
+    g_keyNamesRead = true;
+    auto names = reinterpret_cast<const char* const*>(kKeyNames);
+    for (int i = 1; i < 256; ++i) {
+        const char* n = names[i];
+        if (!n || IsBadStringPtrA(n, 16)) continue;
+        if (n[0] && !n[1] && std::strchr(kNameChars, n[0]) && !g_charKey[static_cast<uint8_t>(n[0])])
+            g_charKey[static_cast<uint8_t>(n[0])] = static_cast<uint8_t>(i);
+        else if (!std::strcmp(n, "BACK")) g_backKey = static_cast<uint8_t>(i);
+        else if (!std::strcmp(n, "SPACE")) g_charKey[' '] = static_cast<uint8_t>(i);
+    }
+    int found = 0;
+    for (int i = 0; i < kNumNameChars; ++i) found += g_charKey[static_cast<uint8_t>(kNameChars[i])] != 0;
+    LOG("Controller: name entry: %d of %d letters and %s found in the game's key names", found, kNumNameChars,
+        g_backKey ? "BACK" : "no BACK");
+}
+
+bool NameEntryActive() { return g_nameScanTick && GetTickCount() - g_nameScanTick < 250; }
+
+void QueueNameKey(uint8_t key) {
+    if (key && g_nameQueued < static_cast<int>(sizeof(g_nameQueue))) g_nameQueue[g_nameQueued++] = key;
+}
+
+// Once per controller poll, before Shell_InputName scans the keys for this frame.
+void UpdateNameEntry(uint32_t mask, uint32_t prevMask) {
+    g_injectKey = 0;
+    if (!NameEntryActive()) {
+        g_nameQueued = 0;
+        g_typedLast = 0;
+        return;
+    }
+    ReadKeyNames();
+    if (g_nameQueued) {  // one key per frame
+        g_injectKey = g_nameQueue[0];
+        std::memmove(g_nameQueue, g_nameQueue + 1, --g_nameQueued);
+        return;
+    }
+    const DWORD now = GetTickCount();
+    const uint32_t up = 1u << PB_DUP, down = 1u << PB_DDOWN, left = 1u << PB_DLEFT, right = 1u << PB_DRIGHT;
+    const uint32_t pressed = mask & ~prevMask;
+    int dir = 0;
+    if (pressed & (up | down)) {
+        dir = (pressed & up) ? 1 : -1;
+        g_repeatAt = now + 400;
+    } else if ((mask & (up | down)) && static_cast<LONG>(now - g_repeatAt) >= 0) {
+        dir = (mask & up) ? 1 : -1;
+        g_repeatAt = now + 110;
+    }
+    // The name as the game holds it: up to 8 characters, '.' where empty.
+    int len = 0;
+    char last = g_typedLast;
+    if (const char* name = widemenu::NameBuffer()) {
+        while (len < 8 && name[len] && name[len] != '.') ++len;
+        last = len ? name[len - 1] : 0;
+    }
+    auto type = [](char c) {
+        QueueNameKey(g_charKey[static_cast<uint8_t>(c)]);
+        g_typedLast = c;
+    };
+    if (dir) {
+        if (!last) {
+            type(dir > 0 ? 'A' : 'Z');
+        } else {
+            const char* at = std::strchr(kNameChars, last);
+            const int idx = at ? static_cast<int>(at - kNameChars) : 0;
+            QueueNameKey(g_backKey);
+            type(kNameChars[(idx + dir + kNumNameChars) % kNumNameChars]);
+        }
+    } else if (pressed & right) {
+        if (len < 8) type('A');
+    } else if (pressed & left) {
+        QueueNameKey(g_backKey);
+        g_typedLast = 0;
+    }
+    if (g_nameQueued) {  // start right away
+        g_injectKey = g_nameQueue[0];
+        std::memmove(g_nameQueue, g_nameQueue + 1, --g_nameQueued);
+    }
+}
+
 // ---------------------------------------------------------------- rumble
 struct Motor {
     float level = 0.0f;
@@ -488,6 +593,7 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     if (S.logInput && mask != g_prevPadMask) {
         LOG("Controller: buttons 0x%04X stick(%d,%d) pov %d", mask, ax, ay, *pov);
     }
+    UpdateNameEntry(mask, g_prevPadMask);
     g_prevPadMask = mask;
     g_enterState = NextKeyState(g_enterState, (mask & S.menuConfirmMask) != 0);
     g_escState = NextKeyState(g_escState, (mask & S.menuBackMask) != 0);
@@ -519,6 +625,14 @@ IsKeyFn g_origIsKey = nullptr;
 
 uint32_t __cdecl Hook_IsKeyPressed(uint32_t key, int justPressed) {
     const uint32_t r = g_origIsKey(key, justPressed);
+    const auto from = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    if (from >= kInputNameBegin && from < kInputNameEnd && justPressed) {
+        g_nameScanTick = GetTickCount();
+        if (g_slot >= 0 && g_injectKey && key == g_injectKey) {
+            if (S.logInput) LOG("Controller: name entry types key 0x%02X", key);
+            return 1;
+        }
+    }
     if (g_slot < 0 || r != 0) return r;
     uint8_t st;
     if (key == kDikReturn) st = g_enterState;

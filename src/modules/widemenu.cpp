@@ -45,6 +45,12 @@ constexpr uintptr_t kDxResX = 0x006B78E4;
 constexpr uintptr_t kDxResY = 0x006B78E8;
 
 const uint8_t kDoShellPrologue[] = {0x83, 0xEC, 0x0C, 0x8B, 0x44, 0x24, 0x10, 0x53, 0x55, 0x56};
+// Menu screens the game runs outside Shell_DoShell (after a level): Shell_InputName (save name /
+// cheat entry) and the save-game screen. Both cdecl, both start with the same SEH frame setup.
+constexpr uintptr_t kInputName = 0x0048DC10;
+constexpr uintptr_t kSaveScreen = 0x0049FAF0;
+const uint8_t kInputNamePrologue[] = {0x6A, 0xFF, 0x68, 0xA3, 0x85, 0x53, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00};
+const uint8_t kSaveScreenPrologue[] = {0x6A, 0xFF, 0x68, 0xE6, 0x8D, 0x53, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00};
 const uint8_t kDrawPolyPrologue[] = {0xA0, 0xA4, 0xBA, 0x6B, 0x00, 0x83, 0xEC, 0x1C, 0x84, 0xC0};
 const uint8_t kBeginScenePrologue[] = {0xA0, 0xA4, 0xBA, 0x6B, 0x00, 0x81, 0xEC, 0x8C, 0x00, 0x00, 0x00};
 const uint8_t kDrawBackgroundPrologue[] = {0xA1, 0x80, 0x77, 0x6A, 0x00, 0x85, 0xC0, 0x75, 0x12};
@@ -341,6 +347,38 @@ void __cdecl Hook_DoShell(const uint32_t* a, uint32_t* b) {
     if (S.log) LOG("WideMenu: leaving the front end");
 }
 
+// Shell_InputName and the save screen: cdecl with up to 4 arguments; passing 8 stack words through is
+// harmless (the caller cleans up its own, the callee reads only its own).
+using ScreenFn = int(__cdecl*)(int, int, int, int, int, int, int, int);
+ScreenFn g_origInputName = nullptr;
+ScreenFn g_origSaveScreen = nullptr;
+
+int RunAsMenu(ScreenFn fn, const char* name, int a, int b, int c, int d, int e, int f, int g, int h) {
+    const bool outer = InterlockedIncrement(&g_inShell) == 1;
+    if (outer) {
+        ResetClasses();
+        if (S.log) LOG("WideMenu: entering the %s screen", name);
+    }
+    const int r = fn(a, b, c, d, e, f, g, h);
+    InterlockedDecrement(&g_inShell);
+    if (outer && S.log) LOG("WideMenu: leaving the %s screen", name);
+    return r;
+}
+
+char* g_nameBuffer = nullptr;  // Shell_InputName's first argument while it runs
+
+int __cdecl Hook_InputName(int a, int b, int c, int d, int e, int f, int g, int h) {
+    char* const prev = g_nameBuffer;
+    g_nameBuffer = reinterpret_cast<char*>(a);
+    const int r = RunAsMenu(g_origInputName, "name entry", a, b, c, d, e, f, g, h);
+    g_nameBuffer = prev;
+    return r;
+}
+
+int __cdecl Hook_SaveScreen(int a, int b, int c, int d, int e, int f, int g, int h) {
+    return RunAsMenu(g_origSaveScreen, "save game", a, b, c, d, e, f, g, h);
+}
+
 void __cdecl Hook_DrawBackground() {
     g_inBackground = true;
     g_origDrawBackground();
@@ -629,6 +667,7 @@ bool HookOne(uintptr_t addr, const uint8_t* prologue, size_t len, void* detour, 
 }  // namespace
 
 bool InShell() { return g_inShell != 0; }
+char* NameBuffer() { return g_nameBuffer; }
 
 bool Install(const std::string& iniPath) {
     const char* ini = iniPath.c_str();
@@ -660,6 +699,11 @@ bool Install(const std::string& iniPath) {
     bool ok = true;
     ok &= HookOne(kShellDoShell, kDoShellPrologue, sizeof(kDoShellPrologue), reinterpret_cast<void*>(&Hook_DoShell),
                   reinterpret_cast<void**>(&g_origDoShell), "Shell_DoShell");
+    ok &= HookOne(kInputName, kInputNamePrologue, sizeof(kInputNamePrologue), reinterpret_cast<void*>(&Hook_InputName),
+                  reinterpret_cast<void**>(&g_origInputName), "Shell_InputName");
+    ok &= HookOne(kSaveScreen, kSaveScreenPrologue, sizeof(kSaveScreenPrologue),
+                  reinterpret_cast<void*>(&Hook_SaveScreen), reinterpret_cast<void**>(&g_origSaveScreen),
+                  "the save game screen");
     ok &= HookOne(kDrawPoly, kDrawPolyPrologue, sizeof(kDrawPolyPrologue), reinterpret_cast<void*>(&Hook_DrawPoly),
                   reinterpret_cast<void**>(&g_origDrawPoly), "DXPOLY_DrawPoly");
     ok &= HookOne(kDrawBackground, kDrawBackgroundPrologue, sizeof(kDrawBackgroundPrologue),
