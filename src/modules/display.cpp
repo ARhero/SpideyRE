@@ -64,6 +64,14 @@ constexpr uintptr_t kSavedBpp = 0x02E098E4;
 // space scaled to gDxRes, so it works at any resolution.
 constexpr uintptr_t kSetDisplayOptions = 0x00500250;  // cdecl(w, h, bpp, ?, ?)
 constexpr uintptr_t kShellSetDisplayRet = 0x004A1AB6;
+// The display options screen (0x50D9B0) calls DXINIT_SetDisplayOptions on select (A / Enter) and on
+// back, but with the current mode and only the new brightness: a resolution or colour depth picked
+// there was saved and used only from the next level on. With MenuResolution these calls get the
+// picked mode, so select applies it at once (and so does leaving the screen).
+constexpr uintptr_t kOptionsSelectRet = 0x0050DCFD;
+constexpr uintptr_t kOptionsBackRet = 0x0050DF07;
+constexpr uintptr_t kSetMouseBounds = 0x0050A6B0;  // cdecl(minX, minY, maxX, maxY)
+constexpr uintptr_t kSetMousePos = 0x0050A700;     // cdecl(x, y)
 constexpr uintptr_t kShellMouseMaxY = 0x004A1AB7;  // push imm32 operands
 constexpr uintptr_t kShellMouseMaxX = 0x004A1ABC;
 constexpr uintptr_t kShellMousePosY = 0x004A1ACA;
@@ -143,8 +151,10 @@ void PatchImm32(uintptr_t addr, int32_t value) {
 }
 
 int __cdecl Hook_SetDisplayOptions(uint32_t w, uint32_t h, uint32_t bpp, int32_t a, int32_t b) {
-    const bool fromShell = reinterpret_cast<uintptr_t>(_ReturnAddress()) == kShellSetDisplayRet;
-    if (fromShell && S.menuResolution) {
+    const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress());
+    const bool fromShell = ret == kShellSetDisplayRet;
+    const bool fromOptions = ret == kOptionsSelectRet || ret == kOptionsBackRet;
+    if ((fromShell || fromOptions) && S.menuResolution) {
         const int sw = game::Ref<int32_t>(kSavedResX), sh = game::Ref<int32_t>(kSavedResY);
         const int sb = game::Ref<int32_t>(kSavedBpp);
         if (sw >= 512 && sh >= 384 && sw <= 16384 && sh <= 16384) {
@@ -164,6 +174,20 @@ int __cdecl Hook_SetDisplayOptions(uint32_t w, uint32_t h, uint32_t bpp, int32_t
         PatchImm32(kShellMouseMaxY, dh - 32);
         PatchImm32(kShellMousePosX, (dw - 32) / 2);
         PatchImm32(kShellMousePosY, (dh - 32) / 2);
+    }
+    if (fromOptions && S.menuResolution) {
+        const int dw = game::Ref<int32_t>(kDxResX), dh = game::Ref<int32_t>(kDxResY);
+        // The next shell entry sets the mouse for this mode too.
+        PatchImm32(kShellMouseMaxX, dw - 32);
+        PatchImm32(kShellMouseMaxY, dh - 32);
+        PatchImm32(kShellMousePosX, (dw - 32) / 2);
+        PatchImm32(kShellMousePosY, (dh - 32) / 2);
+        // Back resets the menu mouse bounds itself right after; select does not, so do it here.
+        if (ret == kOptionsSelectRet) {
+            reinterpret_cast<void(__cdecl*)(int, int, int, int)>(kSetMouseBounds)(0, 0, dw - 32, dh - 32);
+            reinterpret_cast<void(__cdecl*)(int, int)>(kSetMousePos)((dw - 32) / 2, (dh - 32) / 2);
+        }
+        LOG("Display: applied the display options at once: %dx%d, %d bit", dw, dh, game::Ref<int32_t>(0x006B78EC));
     }
     if (S.log)
         LOG("Display: SetDisplayOptions -> %d, now %dx%d (game %dx%d)", r, game::Ref<int32_t>(kDxResX),
