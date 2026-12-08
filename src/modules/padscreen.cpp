@@ -525,9 +525,9 @@ std::vector<Element> DrawPadArt(Graphics& g, bool ps, float cx, float top) {
                                       {0.88f, 0.98f}, {0.45f, 1.00f}, {0.06f, 0.95f}, {0.02f, 0.74f},
                                       {0.16f, 0.40f}, {0.46f, 0.11f}};
     constexpr int kShapeN = static_cast<int>(sizeof(kShape) / sizeof(kShape[0]));
-    Pen border(Rgb(10, 10, 12), 3.0f);
+    Pen border(Rgb(10, 10, 12), 1.8f);  // as thin as the pictures' own button lines once scaled
     border.SetLineJoin(LineJoinRound);
-    Pen sheen(Rgb(128, 128, 138, 200), 2.5f);
+    Pen sheen(Rgb(128, 128, 138, 200), 2.0f);
     for (int side = -1; side <= 1; side += 2) {
         const float bx = side < 0 ? X(sp.bumpX) : X(2 * imgCx - sp.bumpX);
         const float x0 = bx - tw / 2;
