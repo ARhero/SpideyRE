@@ -636,6 +636,7 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay
         Element e;
         std::string label;
         float key = 0;
+        std::vector<Element> more;  // other elements with the same label: one row, a line from each
     };
     std::vector<Row> left, right, top;
     const float colL = 236, colR = kW - 236.0f;
@@ -657,6 +658,26 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay
             break;
         }
     }
+    // Same label on the same side (such as "move" on the D-pad and the left stick): one row and
+    // one box, placed at the average of the elements, with a line from each of them.
+    auto merge = [](std::vector<Row>& rows) {
+        std::vector<Row> out;
+        for (Row& r : rows) {
+            Row* same = nullptr;
+            for (Row& o : out)
+                if (o.label == r.label) same = &o;
+            if (!same) {
+                out.push_back(r);
+                continue;
+            }
+            const float n = 1.0f + same->more.size();
+            same->key = (same->key * n + r.key) / (n + 1);
+            same->more.push_back(r.e);
+        }
+        rows.swap(out);
+    };
+    merge(left);
+    merge(right);
     auto byKey = [](const Row& a, const Row& b) { return a.key < b.key; };
     std::sort(left.begin(), left.end(), byKey);
     std::sort(right.begin(), right.end(), byKey);
@@ -676,24 +697,32 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay
         std::vector<Row>& rows = side == 0 ? left : right;
         if (rows.empty()) continue;
         std::vector<float> ys;
-        for (const Row& r : rows) ys.push_back(r.e.y);
+        for (const Row& r : rows) {
+            float y = r.e.y;
+            for (const Element& m : r.more) y += m.y;
+            ys.push_back(y / (1 + r.more.size()));
+        }
         Spread(ys, 46, 196, 640);
         const float col = side == 0 ? colL : colR;
         for (size_t i = 0; i < rows.size(); ++i) {
             const Row& r = rows[i];
             const float elbow = side == 0 ? col + 26 : col - 26;
-            std::vector<PointF> pts;
-            if (r.e.route == Route::SideLevel) {
-                pts.push_back(rim(r.e, elbow, r.e.y));
-                pts.push_back(PointF(elbow, r.e.y));
-            } else {
-                pts.push_back(rim(r.e, elbow, ys[i]));
+            std::vector<Element> from{r.e};
+            from.insert(from.end(), r.more.begin(), r.more.end());
+            for (const Element& e : from) {
+                std::vector<PointF> pts;
+                if (e.route == Route::SideLevel) {
+                    pts.push_back(rim(e, elbow, e.y));
+                    pts.push_back(PointF(elbow, e.y));
+                } else {
+                    pts.push_back(rim(e, elbow, ys[i]));
+                }
+                pts.push_back(PointF(elbow, ys[i]));
+                pts.push_back(PointF(col, ys[i]));
+                g.DrawLines(&lineGlow, pts.data(), static_cast<INT>(pts.size()));
+                g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
+                Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
             }
-            pts.push_back(PointF(elbow, ys[i]));
-            pts.push_back(PointF(col, ys[i]));
-            g.DrawLines(&lineGlow, pts.data(), static_cast<INT>(pts.size()));
-            g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
-            Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
             const float tx = side == 0 ? col * kVX - 10 : col * kVX + 10;
             ov.texts.push_back({tx, ys[i] * kVY, r.label, side == 0 ? 2 : 1, 0, false, side == 0 ? 96.0f : 94.0f});
         }
