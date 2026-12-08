@@ -60,7 +60,8 @@ constexpr uintptr_t kCursorX = 0x00AC0900;         // menu mouse position (int),
 constexpr uintptr_t kCursorY = 0x00AC0904;
 constexpr uintptr_t kJoyButtonCount = 0x006B7A58;  // u32, set by the DI joystick enum at startup; Options shows
                                                    // "joystick configuration" only when non-zero (0x502210)
-constexpr uintptr_t kKeyName = 0x00501550;         // void __cdecl(u32 dik, char* out): copies the key's name
+constexpr uintptr_t kKeyStates = 0x006B792C;       // u8[256] by DIK: 0xFF pressed this poll, 0x7F held, 0x80 released
+constexpr uintptr_t kKeyName = 0x00501550;        // void __cdecl(u32 dik, char* out): copies the key's name
 constexpr uintptr_t kKeyboardMap = 0x00568398;     // {u32 action, u32 dik}[], 0x8000-terminated
 constexpr uintptr_t kHintKeyRet1 = 0x004E0F88;     // hint text rewrite (0x4E0210): "%s" names, 12-byte buffers
 constexpr uintptr_t kHintKeyRet2 = 0x004E0F9D;
@@ -240,8 +241,14 @@ uint8_t g_enterState = 0, g_escState = 0;
 float g_rightX = 0.0f, g_rightY = 0.0f;
 bool g_rightValid = false;
 // Menu cursor: hidden once the pad is used, shown again as soon as the mouse moves it.
+// Which device you used last: drives the menu cursor and whether hints name pad buttons or keys.
 bool g_padInputLast = false;
 int g_lastCursorX = 0, g_lastCursorY = 0;
+
+void SetPadInputLast(bool pad) {
+    if (pad != g_padInputLast && S.logInput) LOG("Controller: now using %s", pad ? "the pad" : "keyboard/mouse");
+    g_padInputLast = pad;
+}
 
 uint8_t NextKeyState(uint8_t prev, bool down) {
     const bool was = (prev & 0x7F) != 0;
@@ -580,7 +587,18 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
         }
         return g_origPoll(x, y, pov);  // no XInput pad: original DirectInput path
     }
+    if (!g_wasActive) SetPadInputLast(true);  // pad just connected: assume it's what you'll use
     g_wasActive = true;
+    // A key pressed this poll (DXINPUT_PollKeyboard marks it 0xFF) switches hints/cursor to keyboard.
+    {
+        auto keys = reinterpret_cast<const uint8_t*>(kKeyStates);
+        for (int i = 0; i < 256; ++i) {
+            if (keys[i] == 0xFF) {
+                SetPadInputLast(false);
+                break;
+            }
+        }
+    }
     // A pad plugged in after launch was never seen by the game's DirectInput joystick enum, so the
     // Options menu hides "joystick configuration". Report buttons so it shows (the DI poll still bails
     // out on its null device if it ever runs).
@@ -619,7 +637,7 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
         LOG("Controller: buttons 0x%04X stick(%d,%d) pov %d", mask, ax, ay, *pov);
     }
     UpdateNameEntry(mask, g_prevPadMask);
-    if ((mask & ~g_prevPadMask) != 0 || ax != 0 || ay != 0) g_padInputLast = true;
+    if ((mask & ~g_prevPadMask) != 0 || ax != 0 || ay != 0) SetPadInputLast(true);
     g_prevPadMask = mask;
     g_enterState = NextKeyState(g_enterState, (mask & S.menuConfirmMask) != 0);
     g_escState = NextKeyState(g_escState, (mask & S.menuBackMask) != 0);
@@ -684,7 +702,7 @@ void __cdecl Hook_DrawCursor() {
     if (cx != g_lastCursorX || cy != g_lastCursorY) {
         g_lastCursorX = cx;
         g_lastCursorY = cy;
-        g_padInputLast = false;
+        SetPadInputLast(false);
     }
     if (g_slot >= 0 && g_padInputLast) return;
     g_origDrawCursor();
@@ -730,7 +748,7 @@ bool PadNameForKey(uint32_t dik, char* out, size_t size) {
 
 void __cdecl Hook_KeyName(uint32_t dik, char* out) {
     const auto from = reinterpret_cast<uintptr_t>(_ReturnAddress());
-    if (g_slot >= 0 && (from == kHintKeyRet1 || from == kHintKeyRet2) && PadNameForKey(dik & 0xFF, out, 12)) {
+    if (g_slot >= 0 && g_padInputLast && (from == kHintKeyRet1 || from == kHintKeyRet2) && PadNameForKey(dik & 0xFF, out, 12)) {
         if (S.logInput) LOG("Controller: hint names pad button %s for key 0x%02X", out, dik & 0xFF);
         return;
     }
