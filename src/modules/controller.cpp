@@ -149,6 +149,7 @@ struct Settings {
     bool hideMenuCursor = true;    // hide the menu mouse cursor after pad input until the mouse moves
     bool hintButtonNames = true;   // in-game hints name pad buttons instead of keyboard keys
     int buttonStyle = 0;           // hint button names: 0 auto-detect, 1 Xbox, 2 PlayStation
+    bool playStationPads = true;   // read DualShock 4 / DualSense directly when there's no XInput pad
 } S;
 
 std::string Trim(std::string s) {
@@ -211,6 +212,7 @@ void LoadSettings(const std::string& iniPath) {
     S.menuBackMask = ParseButtons(buf, "MenuBack");
     S.hideMenuCursor = GetPrivateProfileIntA("Controller", "HideMenuCursor", 1, ini) != 0;
     S.hintButtonNames = GetPrivateProfileIntA("Controller", "HintButtonNames", 1, ini) != 0;
+    S.playStationPads = GetPrivateProfileIntA("Controller", "PlayStationPads", 1, ini) != 0;
     GetPrivateProfileStringA("Controller", "ButtonStyle", "auto", buf, sizeof(buf), ini);
     {
         const std::string style = Trim(buf);
@@ -265,17 +267,60 @@ uint8_t NextKeyState(uint8_t prev, bool down) {
     return down ? (was ? 0x7F : 0xFF) : (was ? 0x80 : 0x00);
 }
 
+constexpr int kSonySlot = 4;  // g_slot value for a PlayStation pad read through sonypad (not XInput)
+
 bool PollSlot(int slot, XINPUT_STATE& st) {
+    if (slot == kSonySlot) return sonypad::Poll(st);
+    if (!pGetState) return false;
     std::memset(&st, 0, sizeof(st));
     return pGetState(static_cast<DWORD>(slot), &st) == ERROR_SUCCESS;
 }
 
 // Finds/keeps a connected pad. Scanning empty slots is slow in XInput, so rescan at most once a second.
+// XInput pads come first; a DualShock 4 / DualSense without Steam Input or DS4Windows is used otherwise.
 bool AcquirePad(XINPUT_STATE& st) {
     if (g_slot >= 0) {
-        if (PollSlot(g_slot, st)) return true;
-        LOG("Controller: XInput pad %d disconnected", g_slot);
+        if (PollSlot(g_slot, st)) {
+            // An XInput pad that appears takes over from a directly-read PlayStation pad.
+            if (g_slot != kSonySlot) return true;
+            const DWORD now = GetTickCount();
+            if (g_lastScan == 0 || now - g_lastScan >= 1000) {
+                g_lastScan = now;
+                XINPUT_STATE x{};
+                for (int i = 0; i < 4 && pGetState; ++i) {
+                    if (S.index >= 0 && i != S.index) continue;
+                    if (PollSlot(i, x)) {
+                        g_slot = i;
+                        st = x;
+                        LOG("Controller: XInput pad connected in slot %d; using it", i);
+                        return true;
+                    }
+                }
+            }
+            return true;
+        }
+        if (g_slot == kSonySlot) LOG("Controller: %s disconnected", sonypad::Name());
+        else LOG("Controller: XInput pad %d disconnected", g_slot);
         g_slot = -1;
+    }
+    if (S.playStationPads && sonypad::Poll(st)) {
+        // Prefer XInput if one is there too (checked below on the normal schedule).
+        bool xinput = false;
+        for (int i = 0; i < 4 && pGetState && !xinput; ++i) {
+            if (S.index >= 0 && i != S.index) continue;
+            XINPUT_STATE x{};
+            if (PollSlot(i, x)) {
+                g_slot = i;
+                st = x;
+                xinput = true;
+                LOG("Controller: XInput pad connected in slot %d", i);
+            }
+        }
+        if (!xinput) {
+            g_slot = kSonySlot;
+            LOG("Controller: using %s directly", sonypad::Name());
+        }
+        return true;
     }
     DWORD now = GetTickCount();
     if (g_lastScan != 0 && now - g_lastScan < 1000) return false;
@@ -486,7 +531,7 @@ Motor g_motors[2];  // 0 = small (high-frequency, right), 1 = big (low-frequency
 WORD g_lastLeft = 0, g_lastRight = 0;
 
 void ApplyRumble(bool force = false) {
-    if (g_slot < 0 || !pSetState) return;
+    if (g_slot < 0 || (!pSetState && g_slot != kSonySlot)) return;
     const DWORD now = GetTickCount();
     float big = 0, small = 0;
     const bool active = game::Ref<uint32_t>(kAppActive) != 0;
@@ -501,7 +546,8 @@ void ApplyRumble(bool force = false) {
     v.wLeftMotorSpeed = static_cast<WORD>(std::fmin(big * S.rumbleStrength, 1.0f) * 65535.0f);
     v.wRightMotorSpeed = static_cast<WORD>(std::fmin(small * S.rumbleStrength, 1.0f) * 65535.0f);
     if (force || v.wLeftMotorSpeed != g_lastLeft || v.wRightMotorSpeed != g_lastRight) {
-        pSetState(static_cast<DWORD>(g_slot), &v);
+        if (g_slot == kSonySlot) sonypad::SetRumble(v.wLeftMotorSpeed, v.wRightMotorSpeed);
+        else pSetState(static_cast<DWORD>(g_slot), &v);
         g_lastLeft = v.wLeftMotorSpeed;
         g_lastRight = v.wRightMotorSpeed;
     }
@@ -589,7 +635,7 @@ FFFn g_origFFStop = nullptr;
 int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     XINPUT_STATE st{};
     const bool active = game::Ref<uint32_t>(kAppActive) != 0;
-    const bool havePad = pGetState && AcquirePad(st);
+    const bool havePad = (pGetState || S.playStationPads) && AcquirePad(st);
     if (!havePad) {
         if (g_wasActive) {
             ReleaseAllButtons();
@@ -599,7 +645,7 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     }
     if (!g_wasActive) {
         SetPadInputLast(true);  // pad just connected: assume it's what you'll use
-        if (S.buttonStyle == 0) g_sonyPad = DetectSonyPad();
+        if (S.buttonStyle == 0) g_sonyPad = g_slot == kSonySlot || DetectSonyPad();
     }
     g_wasActive = true;
     // A key pressed this poll (DXINPUT_PollKeyboard marks it 0xFF) switches hints/cursor to keyboard.
@@ -854,7 +900,9 @@ bool Install(const std::string& iniPath) {
         S.stickDeadzone, S.stick8Way ? "8way" : "raw", S.triggerThreshold, S.rumble ? "on" : "off",
         S.rumbleStrength * 100.0f, S.smallMotorStrength * 100.0f);
 
-    if (!LoadXInput()) return false;
+    const bool xinput = LoadXInput();
+    if (S.playStationPads) sonypad::Start();
+    if (!xinput && !S.playStationPads) return false;
     if (!HookOne(kPollController, kPollPrologue, sizeof(kPollPrologue), reinterpret_cast<void*>(&Hook_PollController),
                  reinterpret_cast<void**>(&g_origPoll), "DXINPUT_PollController"))
         return false;
@@ -887,10 +935,11 @@ bool Install(const std::string& iniPath) {
 }
 
 void Uninstall() {
-    if (g_slot >= 0 && pSetState) {
+    if (g_slot >= 0 && g_slot != kSonySlot && pSetState) {
         XINPUT_VIBRATION v{};
         pSetState(static_cast<DWORD>(g_slot), &v);
     }
+    if (S.playStationPads) sonypad::Stop();
 }
 
 }  // namespace controller

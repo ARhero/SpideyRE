@@ -26,7 +26,7 @@ add_library(dinput8 SHARED
   src/config.cpp
   src/game.cpp
   src/menubg.cpp
-  src/modules/errorlog.cpp src/modules/alttab.cpp src/modules/hooktest.cpp src/modules/controller.cpp src/modules/camera.cpp src/modules/display.cpp src/modules/widemenu.cpp
+  src/modules/errorlog.cpp src/modules/alttab.cpp src/modules/hooktest.cpp src/modules/controller.cpp src/modules/sonypad.cpp src/modules/camera.cpp src/modules/display.cpp src/modules/widemenu.cpp
   src/dinput8.def
 )
 target_include_directories(dinput8 PRIVATE src)

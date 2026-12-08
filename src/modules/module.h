@@ -29,6 +29,16 @@ void Uninstall();
 bool GetRightStick(float& x, float& y);
 }
 
+// DualShock 4 / DualSense read straight from HID (used by controller when no XInput pad is found).
+#include <xinput.h>
+namespace sonypad {
+bool Start();
+void Stop();
+bool Poll(XINPUT_STATE& st);
+void SetRumble(WORD bigMotor, WORD smallMotor);
+const char* Name();
+}
+
 namespace camera {
 bool Install(const std::string& iniPath);
 void Uninstall();

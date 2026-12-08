@@ -47,15 +47,19 @@ Settings are in `SpideyMod.ini` next to `SpideyPC.exe`; each module has its own 
 
 | Module | Section | What it does |
 |---|---|---|
-| Controller | `[Controller]`, `[ControllerMapping]` | XInput pads (Xbox; PlayStation via Steam Input or DS4Windows): stick, D-pad, button mapping in the ini, Enter/Esc stand-ins for menus and intros, rumble including optional hit rumble |
+| Controller | `[Controller]`, `[ControllerMapping]` | Xbox (XInput) pads, and DualShock 4 / DualSense read directly (no Steam Input or DS4Windows needed): stick, D-pad, button mapping in the ini, Enter/Esc stand-ins for menus and intros, rumble including optional hit rumble |
 | Camera | `[Camera]` | Mouse and right-stick orbit camera with sensitivity, invert, smoothing and auto-recenter |
 | Display | `[Display]` | Every resolution your display supports in Options → Video (widescreen, 1440p and up), Hor+ widescreen field of view; pre-game menus, the save and name screens at your resolution, kept 4:3 and centred on wide screens over a widescreen background |
 | AltTab | (always on) | Alt+Tab and Lossless Scaling frame generation work: lost DirectDraw surfaces are restored instead of the game exiting, textures survive, and keyboard/mouse keep working while the game or Lossless Scaling is in front |
 | ErrorLog | (always on) | Logs the game's own graphics/input errors and window focus changes to `SpideyMod.log` |
 | HookTest | `[HookTest]` | Diagnostic: logs frame timing; changes nothing |
 
-While an XInput pad is connected its buttons come from `[ControllerMapping]`, not from the in-game
-Controller Config screen. Without one, the game's original DirectInput handling is used.
+While a pad is connected its buttons come from `[ControllerMapping]` (names are the Xbox ones: A =
+Cross, B = Circle, X = Square, Y = Triangle, LB/RB = L1/R1, LT/RT = L2/R2, Back = Share/Create or a
+touchpad click, Start = Options), not from the in-game Controller Config screen. A DualShock 4 or
+DualSense plugged in by USB or Bluetooth is read directly when no XInput pad is found
+(`PlayStationPads=0` turns that off); rumble works over USB. Without any of these, the game's
+original DirectInput handling is used.
 
 On the name screen (when saving, or entering a cheat) the D-pad types: Up/Down change the last
 letter (A-Z, 0-9, space), Right adds a letter, Left deletes one, A finishes and B cancels.
