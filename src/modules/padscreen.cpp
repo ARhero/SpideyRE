@@ -1,0 +1,617 @@
+// Controller picture screen. Options -> joystick configuration normally lists actions and lets you
+// rebind DirectInput buttons. With an XInput or directly-read PlayStation pad the mapping comes from
+// SpideyMod.ini instead, so this screen shows a drawing of that pad (Xbox or PlayStation layout)
+// with a line from each button to what it does. Back (Esc, B / Circle) or confirm returns.
+//
+// The picture is drawn once per visit with GDI+ into a 1024x768 (4:3) ARGB image, uploaded as a
+// texture and drawn in the centred 4:3 area each frame; the widescreen menu background (widemenu)
+// is drawn behind it by the BeginScene hook as on every other menu.
+//
+// Frame loop: the same calls, in the same order, as the game's own menu screens (Shell_LoadGame
+// 0x49F2F0), with our quad in place of the game's drawing.
+
+#include <windows.h>
+#include <ddraw.h>
+#include <d3d.h>
+
+#include <algorithm>
+using std::max;
+using std::min;
+#include <gdiplus.h>
+
+#include <MinHook.h>
+
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "game.h"
+#include "log.h"
+#include "modules/module.h"
+
+#pragma comment(lib, "gdiplus.lib")
+
+namespace padscreen {
+namespace {
+
+// ---------------------------------------------------------------- game
+constexpr uintptr_t kConfigScreen = 0x0050CE70;  // void __cdecl(char keyboard): keyboard / joystick config
+const uint8_t kConfigScreenPrologue[] = {0x6A, 0xFF, 0x68, 0xA6, 0xAC, 0x53, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00};
+
+constexpr uintptr_t kFrameA = 0x00430880;      // per-frame setup calls, in the menus' order
+constexpr uintptr_t kFrameB = 0x00430630;
+constexpr uintptr_t kFrameC = 0x004553E0;
+constexpr uintptr_t kBeginFrame = 0x00505E00;  // (1, -1) unless kAltRenderer
+constexpr uintptr_t kEndFrameAlt = 0x00506160; // (1) when kAltRenderer
+constexpr uintptr_t kPadUpdate = 0x00505720;
+constexpr uintptr_t kAfterPad = 0x0048EA90;
+constexpr uintptr_t kCheckTriggers = 0x0050C180;  // char __cdecl(u32 mask, int, int)
+constexpr uintptr_t kPlaySound = 0x00471C50;      // (id, 0x2000, 0)
+constexpr uintptr_t kVsync = 0x004E5D60;          // (frames)
+constexpr uintptr_t kPresent = 0x00430680;
+constexpr uintptr_t kPresentFirst = 0x004E5C10;
+constexpr uintptr_t kFrameEnd = 0x0050DF80;
+constexpr uintptr_t kSoundUpdate = 0x00479470;    // (&0x661100)
+constexpr uintptr_t kSoundState = 0x00661100;
+constexpr uintptr_t kAltRenderer = 0x00AC08C4;    // u8
+constexpr uintptr_t kQuit = 0x0054D38C;           // u32, set when the game is closing
+constexpr uintptr_t kFrameCounter = 0x006B4CA0;
+constexpr uintptr_t kPresented = 0x005598B8;
+constexpr uintptr_t kBackPressed = 0x00661121;    // u8, cleared by menus on back
+constexpr uintptr_t kSetTexture = 0x00502F30;
+constexpr uintptr_t kSetBlendMode = 0x00502D60;   // 1 = alpha blend (SRCALPHA / INVSRCALPHA)
+constexpr uintptr_t kDevice = 0x006B791C;
+constexpr uintptr_t kSoftwareRenderer = 0x006B78F8;
+constexpr uintptr_t kDxResX = 0x006B78E4;
+constexpr uintptr_t kDxResY = 0x006B78E8;
+constexpr uint32_t kTrigSelect = 0x10010;
+constexpr uint32_t kTrigBack = 0x20220;
+
+using VoidFn = void(__cdecl*)();
+using IntFn = void(__cdecl*)(int);
+using Int2Fn = void(__cdecl*)(int, int);
+using Int3Fn = void(__cdecl*)(int, int, int);
+using TrigFn = char(__cdecl*)(uint32_t, int, int);
+using PtrFn = void(__cdecl*)(void*);
+using ConfigFn = void(__cdecl*)(char);
+ConfigFn g_origConfig = nullptr;
+
+template <typename F>
+F Fn(uintptr_t a) {
+    return reinterpret_cast<F>(a);
+}
+
+constexpr int kW = 1024, kH = 768;  // picture size (4:3)
+constexpr int kTexW = 1024, kTexH = 1024;
+const GUID kIID_IDirectDraw7 = {0x15e65ec0, 0x3b9c, 0x11d2, {0xb9, 0x2f, 0x00, 0x60, 0x97, 0x97, 0xea, 0x5b}};
+
+bool g_enabled = true;
+ULONG_PTR g_gdiplus = 0;
+
+// ---------------------------------------------------------------- drawing
+using namespace Gdiplus;
+
+// How a callout line leaves its element.
+enum class Route {
+    Side,        // straight to the label column on the element's side
+    SideLevel,   // level first (to clear buttons just below), then to the column
+    Top,         // straight up to a label above the pad (centre buttons with others beside them)
+};
+
+struct Element {
+    int id;
+    float x, y;  // centre
+    float r;     // the line starts this far out from the centre (0: on it)
+    Route route = Route::Side;
+    float topX = 0;  // Route::Top: x of the vertical part (0: the element's own x)
+};
+
+Color Rgb(BYTE r, BYTE g, BYTE b, BYTE a = 255) { return Color(a, r, g, b); }
+
+void RoundRect(GraphicsPath& p, float x, float y, float w, float h, float r) {
+    r = std::min(r, std::min(w, h) / 2);
+    p.AddArc(x, y, 2 * r, 2 * r, 180, 90);
+    p.AddArc(x + w - 2 * r, y, 2 * r, 2 * r, 270, 90);
+    p.AddArc(x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r, 0, 90);
+    p.AddArc(x, y + h - 2 * r, 2 * r, 2 * r, 90, 90);
+    p.CloseFigure();
+}
+
+void FillRound(Graphics& g, const Brush& b, const Pen* pen, float x, float y, float w, float h, float r) {
+    GraphicsPath p;
+    RoundRect(p, x, y, w, h, r);
+    g.FillPath(&b, &p);
+    if (pen) g.DrawPath(pen, &p);
+}
+
+void Circle(Graphics& g, const Brush& b, const Pen* pen, float x, float y, float r) {
+    g.FillEllipse(&b, x - r, y - r, 2 * r, 2 * r);
+    if (pen) g.DrawEllipse(pen, x - r, y - r, 2 * r, 2 * r);
+}
+
+// Outlined text: fill plus a dark stroke so it reads over any background.
+void Text(Graphics& g, const std::wstring& s, float x, float y, float size, int style, StringAlignment align,
+          const Color& fill) {
+    FontFamily family(L"Segoe UI");
+    FontFamily fallback(L"Arial");
+    const FontFamily* fam = family.IsAvailable() ? &family : &fallback;
+    StringFormat fmt;
+    fmt.SetAlignment(align);
+    fmt.SetLineAlignment(StringAlignmentCenter);
+    GraphicsPath path;
+    path.AddString(s.c_str(), -1, fam, style, size, PointF(x, y), &fmt);
+    Pen stroke(Rgb(10, 10, 14, 230), size * 0.16f);
+    stroke.SetLineJoin(LineJoinRound);
+    g.DrawPath(&stroke, &path);
+    SolidBrush b(fill);
+    g.FillPath(&b, &path);
+}
+
+std::wstring Widen(const std::string& s) {
+    std::wstring w;
+    for (char c : s) w += static_cast<wchar_t>(static_cast<unsigned char>(c));
+    return w;
+}
+
+void DrawStick(Graphics& g, float x, float y) {
+    SolidBrush ring(Rgb(22, 22, 26));
+    SolidBrush cap(Rgb(58, 58, 66));
+    Pen edge(Rgb(120, 120, 132), 2.0f);
+    Circle(g, ring, &edge, x, y, 34);
+    Circle(g, cap, nullptr, x, y, 24);
+    Pen groove(Rgb(80, 80, 90), 2.0f);
+    g.DrawEllipse(&groove, x - 17, y - 17, 34.0f, 34.0f);
+}
+
+void DrawDPad(Graphics& g, float x, float y) {
+    SolidBrush b(Rgb(48, 48, 55));
+    Pen edge(Rgb(120, 120, 132), 2.0f);
+    GraphicsPath p;
+    RoundRect(p, x - 13, y - 40, 26, 80, 5);
+    RoundRect(p, x - 40, y - 13, 80, 26, 5);
+    p.SetFillMode(FillModeWinding);
+    g.FillPath(&b, &p);
+    // Outline the union: draw both, then cover the inner crossing.
+    g.DrawPath(&edge, &p);
+    g.FillRectangle(&b, x - 11.5f, y - 11.5f, 23.0f, 23.0f);
+    SolidBrush arrow(Rgb(140, 140, 150));
+    PointF up[] = {PointF(x, y - 33), PointF(x - 6, y - 24), PointF(x + 6, y - 24)};
+    PointF dn[] = {PointF(x, y + 33), PointF(x - 6, y + 24), PointF(x + 6, y + 24)};
+    PointF lf[] = {PointF(x - 33, y), PointF(x - 24, y - 6), PointF(x - 24, y + 6)};
+    PointF rt[] = {PointF(x + 33, y), PointF(x + 24, y - 6), PointF(x + 24, y + 6)};
+    g.FillPolygon(&arrow, up, 3);
+    g.FillPolygon(&arrow, dn, 3);
+    g.FillPolygon(&arrow, lf, 3);
+    g.FillPolygon(&arrow, rt, 3);
+}
+
+// Face button i (0 bottom, 1 right, 2 left, 3 top) at (x, y).
+void DrawFace(Graphics& g, bool ps, int i, float x, float y) {
+    SolidBrush body(Rgb(30, 30, 35));
+    Pen edge(Rgb(120, 120, 132), 2.0f);
+    Circle(g, body, &edge, x, y, 19);
+    if (!ps) {
+        static const wchar_t* kLetters[] = {L"A", L"B", L"X", L"Y"};
+        static const Color kCols[] = {Rgb(96, 200, 90), Rgb(232, 72, 72), Rgb(70, 140, 240), Rgb(240, 200, 60)};
+        Text(g, kLetters[i], x, y + 1, 24, FontStyleBold, StringAlignmentCenter, kCols[i]);
+        return;
+    }
+    // Cross (blue), Circle (red), Square (pink), Triangle (green), drawn as shapes.
+    const float s = 8.5f;
+    switch (i) {
+    case 0: {
+        Pen p(Rgb(126, 170, 255), 3.0f);
+        g.DrawLine(&p, x - s, y - s, x + s, y + s);
+        g.DrawLine(&p, x - s, y + s, x + s, y - s);
+        break;
+    }
+    case 1: {
+        Pen p(Rgb(255, 102, 102), 3.0f);
+        g.DrawEllipse(&p, x - s, y - s, 2 * s, 2 * s);
+        break;
+    }
+    case 2: {
+        Pen p(Rgb(244, 150, 200), 3.0f);
+        g.DrawRectangle(&p, x - s + 1, y - s + 1, 2 * s - 2, 2 * s - 2);
+        break;
+    }
+    default: {
+        Pen p(Rgb(80, 210, 170), 3.0f);
+        PointF t[] = {PointF(x, y - s - 1), PointF(x + s + 1, y + s - 2), PointF(x - s - 1, y + s - 2)};
+        g.DrawPolygon(&p, t, 3);
+        break;
+    }
+    }
+}
+
+// Draws the pad and returns where each element's callout line should start.
+std::vector<Element> DrawPad(Graphics& g, bool ps, float cx, float cy) {
+    std::vector<Element> el;
+    Pen edge(Rgb(150, 150, 162), 3.0f);
+    edge.SetLineJoin(LineJoinRound);
+    Pen thin(Rgb(120, 120, 132), 2.0f);
+    SolidBrush trigger(Rgb(44, 44, 50));
+    SolidBrush bumper(Rgb(56, 56, 64));
+
+    // Triggers and bumpers sit behind the top edge.
+    for (int side = -1; side <= 1; side += 2) {
+        const float x = cx + side * 160.0f;
+        FillRound(g, trigger, &thin, x - 42, cy - 196, 84, 46, 14);
+        FillRound(g, bumper, &thin, x - 58, cy - 152, 116, 28, 12);
+    }
+    el.push_back({6, cx - 160, cy - 180, 0});  // LT / L2
+    el.push_back({7, cx + 160, cy - 180, 0});  // RT / R2
+    el.push_back({4, cx - 185, cy - 138, 0});  // LB / L1
+    el.push_back({5, cx + 185, cy - 138, 0});  // RB / R1
+
+    // Body: a smooth closed curve through the outline.
+    const PointF outline[] = {
+        PointF(cx - 150, cy - 128), PointF(cx, cy - 120),       PointF(cx + 150, cy - 128),
+        PointF(cx + 218, cy - 98),  PointF(cx + 246, cy - 20),  PointF(cx + 258, cy + 84),
+        PointF(cx + 236, cy + 166), PointF(cx + 188, cy + 180), PointF(cx + 142, cy + 136),
+        PointF(cx + 92, cy + 92),   PointF(cx, cy + 86),        PointF(cx - 92, cy + 92),
+        PointF(cx - 142, cy + 136), PointF(cx - 188, cy + 180), PointF(cx - 236, cy + 166),
+        PointF(cx - 258, cy + 84),  PointF(cx - 246, cy - 20),  PointF(cx - 218, cy - 98)};
+    GraphicsPath body;
+    body.AddClosedCurve(outline, static_cast<int>(sizeof(outline) / sizeof(outline[0])), 0.45f);
+    LinearGradientBrush shade(PointF(cx, cy - 130), PointF(cx, cy + 180), Rgb(62, 62, 70), Rgb(26, 26, 30));
+    g.FillPath(&shade, &body);
+    g.DrawPath(&edge, &body);
+
+    const float fx = cx + 125, fy = cy - 38;  // face buttons
+    float lsx, lsy, dpx, dpy;
+    if (ps) {
+        dpx = cx - 125;
+        dpy = cy - 38;
+        lsx = cx - 68;
+        lsy = cy + 48;
+        // Touchpad and the small buttons beside it.
+        SolidBrush pad(Rgb(40, 40, 46));
+        FillRound(g, pad, &thin, cx - 78, cy - 112, 156, 86, 12);
+        SolidBrush smallBtn(Rgb(70, 70, 80));
+        FillRound(g, smallBtn, nullptr, cx - 112, cy - 112, 14, 26, 6);
+        FillRound(g, smallBtn, nullptr, cx + 98, cy - 112, 14, 26, 6);
+        // Share / Create (and touchpad click), Options: up past the bumpers' inner ends.
+        el.push_back({8, cx - 105, cy - 99, 7, Route::Top, cx - 86});
+        el.push_back({9, cx + 105, cy - 99, 7, Route::Top, cx + 86});
+        SolidBrush logo(Rgb(80, 80, 92));
+        Circle(g, logo, nullptr, cx, cy + 10, 9);
+    } else {
+        lsx = cx - 125;
+        lsy = cy - 38;
+        dpx = cx - 68;
+        dpy = cy + 48;
+        SolidBrush smallBtn(Rgb(70, 70, 80));
+        Circle(g, smallBtn, &thin, cx - 46, cy - 46, 10);
+        Circle(g, smallBtn, &thin, cx + 46, cy - 46, 10);
+        el.push_back({8, cx - 46, cy - 46, 10, Route::Top});  // Back / View
+        el.push_back({9, cx + 46, cy - 46, 10, Route::Top});  // Start / Menu
+        SolidBrush logo(Rgb(80, 80, 92));
+        Circle(g, logo, &thin, cx, cy - 86, 17);
+    }
+    DrawDPad(g, dpx, dpy);
+    DrawStick(g, lsx, lsy);
+    DrawStick(g, cx + 68, cy + 48);
+    el.push_back({controller::PadLayout::kDPad, dpx, dpy, 0});
+    el.push_back({controller::PadLayout::kLeftStick, lsx, lsy, 34});
+    el.push_back({10, lsx, lsy, 34});  // LS click
+    el.push_back({controller::PadLayout::kRightStick, cx + 68, cy + 48, 34});
+    el.push_back({11, cx + 68, cy + 48, 34});  // RS click
+
+    const float off = 38;
+    DrawFace(g, ps, 0, fx, fy + off);
+    DrawFace(g, ps, 1, fx + off, fy);
+    DrawFace(g, ps, 2, fx - off, fy);
+    DrawFace(g, ps, 3, fx, fy - off);
+    el.push_back({0, fx, fy + off, 19});
+    el.push_back({1, fx + off, fy, 19});
+    el.push_back({2, fx - off, fy, 19});
+    el.push_back({3, fx, fy - off, 19});
+    return el;
+}
+
+const wchar_t* ButtonName(bool ps, int id) {
+    static const wchar_t* kXbox[] = {L"A", L"B", L"X", L"Y", L"LB", L"RB", L"LT", L"RT", L"View", L"Menu", L"LS", L"RS"};
+    static const wchar_t* kPs[] = {L"Cross", L"Circle", L"Square", L"Triangle", L"L1", L"R1", L"L2", L"R2",
+                                   L"Share", L"Options", L"L3", L"R3"};
+    if (id >= 0 && id < 12) return ps ? kPs[id] : kXbox[id];
+    if (id == controller::PadLayout::kDPad) return L"D-pad";
+    if (id == controller::PadLayout::kLeftStick) return L"Left stick";
+    if (id == controller::PadLayout::kRightStick) return L"Right stick";
+    return L"";
+}
+
+// Spreads label rows so they keep the elements' order and never overlap.
+void Spread(std::vector<float>& y, float gap, float top, float bottom) {
+    for (size_t i = 1; i < y.size(); ++i) y[i] = std::max(y[i], y[i - 1] + gap);
+    if (!y.empty() && y.back() > bottom) {
+        y.back() = bottom;
+        for (size_t i = y.size() - 1; i-- > 0;) y[i] = std::min(y[i], y[i + 1] - gap);
+    }
+    if (!y.empty() && y.front() < top) {
+        const float shift = top - y.front();
+        for (float& v : y) v += shift;
+    }
+}
+
+bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb) {
+    Bitmap bmp(kW, kH, PixelFormat32bppARGB);
+    Graphics g(&bmp);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+    g.Clear(Color(0, 0, 0, 0));
+
+    // Dark panel so the picture reads over the menu art.
+    SolidBrush panel(Rgb(8, 8, 12, 175));
+    Pen panelEdge(Rgb(200, 30, 40, 220), 3.0f);
+    FillRound(g, panel, &panelEdge, 24, 24, kW - 48.0f, kH - 48.0f, 26);
+
+    Text(g, L"CONTROLLER", kW / 2.0f, 74, 46, FontStyleBold, StringAlignmentCenter, Rgb(255, 255, 255));
+    Text(g, Widen(L.name), kW / 2.0f, 118, 24, FontStyleRegular, StringAlignmentCenter, Rgb(255, 196, 64));
+
+    const float cx = kW / 2.0f, cy = 420;
+    std::vector<Element> el = DrawPad(g, L.playstation, cx, cy);
+
+    struct Row {
+        Element e;
+        std::wstring label;
+        std::wstring button;
+        float key = 0;
+    };
+    std::vector<Row> left, right, top;
+    const float colL = 236, colR = kW - 236.0f;
+    for (const auto& c : L.callouts) {
+        for (const Element& e : el) {
+            if (e.id != c.element) continue;
+            Row r{e, Widen(c.text), ButtonName(L.playstation, c.element)};
+            if (e.route == Route::Top) {
+                top.push_back(r);
+            } else {
+                // Order rows by where a line from the element would reach the column if it kept
+                // sloping down a little: elements further from the column sort lower, so the
+                // lines of a button cluster fan out without crossing.
+                const bool l = e.x < cx;
+                const float dist = l ? e.x - (colL + 26) : (colR - 26) - e.x;
+                r.key = e.route == Route::SideLevel ? e.y : e.y + dist * 0.4f;
+                (l ? left : right).push_back(r);
+            }
+            break;
+        }
+    }
+    auto byKey = [](const Row& a, const Row& b) { return a.key < b.key; };
+    std::sort(left.begin(), left.end(), byKey);
+    std::sort(right.begin(), right.end(), byKey);
+
+    Pen line(Rgb(220, 40, 50), 2.5f);
+    line.SetLineJoin(LineJoinRound);
+    SolidBrush dot(Rgb(255, 70, 80));
+    // Start point: on the element's rim, facing the first waypoint.
+    auto rim = [](const Element& e, float tx, float ty) {
+        const float dx = tx - e.x, dy = ty - e.y, d = std::sqrt(dx * dx + dy * dy);
+        if (e.r <= 0 || d < 1) return PointF(e.x, e.y);
+        return PointF(e.x + dx / d * e.r, e.y + dy / d * e.r);
+    };
+    for (int side = 0; side < 2; ++side) {
+        std::vector<Row>& rows = side == 0 ? left : right;
+        std::vector<float> ys;
+        for (const Row& r : rows) ys.push_back(r.e.y);
+        Spread(ys, 50, 190, 650);
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const Row& r = rows[i];
+            const float col = side == 0 ? colL : colR;
+            const float elbow = side == 0 ? col + 26 : col - 26;
+            std::vector<PointF> pts;
+            if (r.e.route == Route::SideLevel) {
+                pts.push_back(rim(r.e, elbow, r.e.y));
+                pts.push_back(PointF(elbow, r.e.y));
+            } else {
+                pts.push_back(rim(r.e, elbow, ys[i]));
+            }
+            pts.push_back(PointF(elbow, ys[i]));
+            pts.push_back(PointF(col, ys[i]));
+            g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
+            Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
+            const StringAlignment a = side == 0 ? StringAlignmentFar : StringAlignmentNear;
+            const float tx = side == 0 ? col - 8 : col + 8;
+            Text(g, r.label, tx, ys[i] - 9, 25, FontStyleBold, a, Rgb(255, 255, 255));
+            Text(g, r.button, tx, ys[i] + 15, 17, FontStyleRegular, a, Rgb(170, 170, 185));
+        }
+    }
+    // Centre buttons: a line straight up, the label above it, leaning away from the centre.
+    for (const Row& r : top) {
+        const float lineTop = 214;
+        const float vx = r.e.topX != 0 ? r.e.topX : r.e.x;
+        std::vector<PointF> pts;
+        if (vx != r.e.x) {
+            const float jogY = r.e.y - 22;
+            pts.push_back(rim(r.e, vx, jogY));
+            pts.push_back(PointF(vx, jogY));
+        } else {
+            pts.push_back(rim(r.e, vx, lineTop));
+        }
+        pts.push_back(PointF(vx, lineTop));
+        g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
+        Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
+        const bool l = r.e.x < cx;
+        const StringAlignment al = l ? StringAlignmentFar : StringAlignmentNear;
+        const float tx = l ? vx + 10 : vx - 10;
+        Text(g, r.label, tx, lineTop - 40, 25, FontStyleBold, al, Rgb(255, 255, 255));
+        Text(g, r.button, tx, lineTop - 16, 17, FontStyleRegular, al, Rgb(170, 170, 185));
+    }
+
+    const std::wstring back = L.playstation ? L"Circle" : L"B";
+    Text(g, L"Buttons are set in SpideyMod.ini under [ControllerMapping]", kW / 2.0f, 680, 20, FontStyleRegular,
+         StringAlignmentCenter, Rgb(200, 200, 210));
+    Text(g, back + L" or Esc: back", kW / 2.0f, 708, 20, FontStyleBold, StringAlignmentCenter, Rgb(255, 196, 64));
+
+    BitmapData d{};
+    Rect all(0, 0, kW, kH);
+    if (bmp.LockBits(&all, ImageLockModeRead, PixelFormat32bppARGB, &d) != Ok) return false;
+    argb.resize(static_cast<size_t>(kW) * kH);
+    for (int y = 0; y < kH; ++y)
+        std::memcpy(&argb[static_cast<size_t>(y) * kW], static_cast<uint8_t*>(d.Scan0) + d.Stride * y, kW * 4);
+    bmp.UnlockBits(&d);
+    return true;
+}
+
+// ---------------------------------------------------------------- texture
+IDirectDrawSurface7* MakeTexture(IDirect3DDevice7* dev, const std::vector<uint32_t>& argb) {
+    IDirect3D7* d3d = nullptr;
+    IDirectDraw7* dd = nullptr;
+    if (FAILED(dev->GetDirect3D(&d3d)) || !d3d) return nullptr;
+    const HRESULT qi = d3d->QueryInterface(kIID_IDirectDraw7, reinterpret_cast<void**>(&dd));
+    d3d->Release();
+    if (FAILED(qi) || !dd) return nullptr;
+    DDSURFACEDESC2 sd{};
+    sd.dwSize = sizeof(sd);
+    sd.dwFlags = DDSD_CAPS | DDSD_WIDTH | DDSD_HEIGHT | DDSD_PIXELFORMAT;
+    sd.dwWidth = kTexW;
+    sd.dwHeight = kTexH;
+    sd.ddsCaps.dwCaps = DDSCAPS_TEXTURE;
+    sd.ddsCaps.dwCaps2 = DDSCAPS2_TEXTUREMANAGE;
+    sd.ddpfPixelFormat.dwSize = sizeof(DDPIXELFORMAT);
+    sd.ddpfPixelFormat.dwFlags = DDPF_RGB | DDPF_ALPHAPIXELS;
+    sd.ddpfPixelFormat.dwRGBBitCount = 32;
+    sd.ddpfPixelFormat.dwRBitMask = 0x00FF0000;
+    sd.ddpfPixelFormat.dwGBitMask = 0x0000FF00;
+    sd.ddpfPixelFormat.dwBBitMask = 0x000000FF;
+    sd.ddpfPixelFormat.dwRGBAlphaBitMask = 0xFF000000;
+    IDirectDrawSurface7* tex = nullptr;
+    const HRESULT hr = dd->CreateSurface(&sd, &tex, nullptr);
+    dd->Release();
+    if (FAILED(hr) || !tex) {
+        LOG("PadScreen: could not create the picture texture (0x%08lX)", hr);
+        return nullptr;
+    }
+    DDSURFACEDESC2 ld{};
+    ld.dwSize = sizeof(ld);
+    if (FAILED(tex->Lock(nullptr, &ld, DDLOCK_WAIT | DDLOCK_WRITEONLY, nullptr))) {
+        tex->Release();
+        return nullptr;
+    }
+    for (int y = 0; y < kTexH; ++y) {
+        auto* row = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(ld.lpSurface) + ld.lPitch * y);
+        if (y < kH) std::memcpy(row, &argb[static_cast<size_t>(y) * kW], kW * 4);
+        else std::memset(row, 0, kTexW * 4);
+    }
+    tex->Unlock(nullptr);
+    return tex;
+}
+
+void DrawPicture(IDirectDrawSurface7* tex) {
+    auto* dev = game::Ref<IDirect3DDevice7*>(kDevice);
+    if (!dev || !tex) return;
+    const float w = static_cast<float>(game::Ref<int32_t>(kDxResX));
+    const float h = static_cast<float>(game::Ref<int32_t>(kDxResY));
+    // Largest 4:3 rectangle, centred.
+    float qw = h * 4.0f / 3.0f, qh = h;
+    if (qw > w) {
+        qw = w;
+        qh = w * 3.0f / 4.0f;
+    }
+    const float x0 = (w - qw) * 0.5f - 0.5f, y0 = (h - qh) * 0.5f - 0.5f;
+    const float v1 = static_cast<float>(kH) / kTexH;
+    Fn<IntFn>(kSetBlendMode)(1);
+    Fn<PtrFn>(kSetTexture)(tex);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
+    dev->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
+    struct V {
+        float x, y, z, rhw;
+        DWORD c;
+        float u, v;
+    };
+    const DWORD col = 0xFFFFFFFF;
+    const float z = 0.0001f;
+    V q[4] = {{x0, y0, z, 1, col, 0, 0},
+              {x0 + qw, y0, z, 1, col, 1, 0},
+              {x0 + qw, y0 + qh, z, 1, col, 1, v1},
+              {x0, y0 + qh, z, 1, col, 0, v1}};
+    dev->DrawPrimitive(D3DPT_TRIANGLEFAN, D3DFVF_XYZRHW | D3DFVF_DIFFUSE | D3DFVF_TEX1, q, 4, 0);
+    Fn<PtrFn>(kSetTexture)(nullptr);
+    Fn<IntFn>(kSetBlendMode)(0);
+}
+
+// ---------------------------------------------------------------- screen
+void RunScreen(IDirectDrawSurface7* tex) {
+    bool done = false;
+    while (!done) {
+        Fn<VoidFn>(kFrameA)();
+        Fn<VoidFn>(kFrameB)();
+        Fn<VoidFn>(kFrameC)();
+        const uint32_t frame = game::Ref<uint32_t>(kFrameCounter);
+        const bool alt = game::Ref<uint8_t>(kAltRenderer) != 0;
+        if (!alt) Fn<Int2Fn>(kBeginFrame)(1, -1);
+        if (game::Ref<int32_t>(kSoftwareRenderer) == 0) DrawPicture(tex);
+        if (alt) Fn<IntFn>(kEndFrameAlt)(1);
+        Fn<VoidFn>(kPadUpdate)();
+        if (game::Ref<uint32_t>(kQuit) != 0) return;
+        Fn<VoidFn>(kAfterPad)();
+        if (Fn<TrigFn>(kCheckTriggers)(kTrigBack, 1, 1) || Fn<TrigFn>(kCheckTriggers)(kTrigSelect, 1, 1)) {
+            game::Ref<uint8_t>(kBackPressed) = 0;
+            Fn<Int3Fn>(kPlaySound)(0x23, 0x2000, 0);
+            done = true;
+        }
+        if (game::Ref<uint32_t>(kFrameCounter) == frame) Fn<IntFn>(kVsync)(1);
+        game::Ref<uint32_t>(kPresented) = 0;
+        Fn<IntFn>(kVsync)(1);
+        Fn<VoidFn>(kPresent)();
+        if (game::Ref<uint32_t>(kPresented) == 0) {
+            Fn<VoidFn>(kPresentFirst)();
+            game::Ref<uint32_t>(kPresented) = 1;
+        }
+        Fn<VoidFn>(kFrameEnd)();
+    }
+    Fn<VoidFn>(kPresent)();
+    Fn<PtrFn>(kSoundUpdate)(reinterpret_cast<void*>(kSoundState));
+}
+
+void __cdecl Hook_Config(char keyboard) {
+    controller::PadLayout layout;
+    auto* dev = game::Ref<IDirect3DDevice7*>(kDevice);
+    if (keyboard || !g_enabled || !dev || game::Ref<int32_t>(kSoftwareRenderer) != 0 ||
+        !controller::GetPadLayout(layout)) {
+        g_origConfig(keyboard);
+        return;
+    }
+    if (!g_gdiplus) {
+        GdiplusStartupInput in;
+        if (GdiplusStartup(&g_gdiplus, &in, nullptr) != Ok) {
+            g_gdiplus = 0;
+            LOG("PadScreen: GDI+ unavailable; showing the game's screen");
+            g_origConfig(keyboard);
+            return;
+        }
+    }
+    std::vector<uint32_t> argb;
+    IDirectDrawSurface7* tex = Render(layout, argb) ? MakeTexture(dev, argb) : nullptr;
+    if (!tex) {
+        g_origConfig(keyboard);
+        return;
+    }
+    LOG("PadScreen: showing the %s picture (%u callouts)", layout.playstation ? "PlayStation" : "Xbox",
+        static_cast<unsigned>(layout.callouts.size()));
+    RunScreen(tex);
+    tex->Release();
+}
+
+}  // namespace
+
+bool Install(const std::string& iniPath) {
+    g_enabled = GetPrivateProfileIntA("Controller", "ControllerPicture", 1, iniPath.c_str()) != 0;
+    if (!g_enabled) return true;
+    if (!game::CheckBytes(kConfigScreen, kConfigScreenPrologue, sizeof(kConfigScreenPrologue))) {
+        LOG("PadScreen: config screen prologue mismatch; not hooking");
+        return false;
+    }
+    auto* target = reinterpret_cast<LPVOID>(kConfigScreen);
+    MH_STATUS st = MH_CreateHook(target, reinterpret_cast<LPVOID>(&Hook_Config), reinterpret_cast<LPVOID*>(&g_origConfig));
+    if (st == MH_OK) st = MH_EnableHook(target);
+    if (st != MH_OK) {
+        LOG("PadScreen: hooking the config screen failed: %s", MH_StatusToString(st));
+        return false;
+    }
+    return true;
+}
+
+}  // namespace padscreen

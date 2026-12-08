@@ -61,6 +61,11 @@ DualSense plugged in by USB or Bluetooth is read directly when no XInput pad is 
 (`PlayStationPads=0` turns that off); rumble works over USB. Without any of these, the game's
 original DirectInput handling is used.
 
+Options → joystick configuration shows a picture of the connected controller (Xbox or PlayStation
+layout) with a line from each button to what it does under the current mapping
+(`ControllerPicture=0` brings back the game's own screen). To check the drawing without the game,
+build the `padpreview` target and run `build\Release\padpreview.exe <folder>`.
+
 On the name screen (when saving, or entering a cheat) the D-pad types: Up/Down change the last
 letter (A-Z, 0-9, space), Right adds a letter, Left deletes one, A finishes and B cancels.
 

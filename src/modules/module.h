@@ -21,12 +21,34 @@ void Uninstall();
 }
 
 #include <string>
+#include <vector>
 
 namespace controller {
 bool Install(const std::string& iniPath);
 void Uninstall();
 // Latest right-stick position (-1..1, up = +y) while an XInput pad is active; false otherwise.
 bool GetRightStick(float& x, float& y);
+// True while a pad (XInput or a directly-read PlayStation pad) drives the game.
+bool PadActive();
+// What the connected pad's buttons do, for the controller picture screen. element: a button index
+// (A/Cross, B/Circle, X/Square, Y/Triangle, LB, RB, LT, RT, Back/Share, Start/Options, LS, RS = 0..11)
+// or one of the k* values.
+struct PadLayout {
+    static constexpr int kDPad = 12, kLeftStick = 16, kRightStick = 17;
+    struct Callout {
+        int element;
+        std::string text;
+    };
+    bool playstation = false;
+    std::string name;
+    std::vector<Callout> callouts;
+};
+bool GetPadLayout(PadLayout& out);
+}
+
+// Replaces the joystick configuration screen with a picture of the connected pad (installed by main).
+namespace padscreen {
+bool Install(const std::string& iniPath);
 }
 
 // DualShock 4 / DualSense read straight from HID (used by controller when no XInput pad is found).

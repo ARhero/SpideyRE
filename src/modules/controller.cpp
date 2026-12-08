@@ -129,6 +129,7 @@ struct Binding {
     uint32_t padMask;  // bit i set = PadButton i triggers this action
 };
 std::vector<Binding> g_bindings;
+std::string g_iniPath;
 
 // ---------------------------------------------------------------- settings
 struct Settings {
@@ -879,6 +880,44 @@ bool HookOne(uintptr_t addr, const uint8_t* prologue, size_t len, void* detour, 
 
 }  // namespace
 
+bool PadActive() { return g_slot >= 0; }
+
+bool GetPadLayout(PadLayout& out) {
+    if (g_slot < 0) return false;
+    out.playstation = S.buttonStyle == 2 || (S.buttonStyle == 0 && g_sonyPad);
+    out.name = g_slot == kSonySlot ? sonypad::Name() : (out.playstation ? "PlayStation controller" : "Xbox controller");
+    out.callouts.clear();
+    struct Named { uint32_t bit; const char* text; };
+    static const Named kNames[] = {{0x0010, "Jump"},     {0x0020, "Kick"},      {0x0040, "Punch"},
+                                   {0x0080, "Web"},      {0x0100, "Target mode"}, {0x0200, "Zip line"},
+                                   {0x0400, "Web swing"}, {0x1000, "Pause"},    {0x2000, "Select"}};
+    std::string text[PB_COUNT];
+    for (const Binding& b : g_bindings) {
+        const char* name = b.name;
+        for (const Named& n : kNames)
+            if (n.bit == b.actionBit) name = n.text;
+        for (int i = 0; i < PB_COUNT; ++i) {
+            if (!(b.padMask & (1u << i))) continue;
+            text[i] += (text[i].empty() ? "" : " / ") + std::string(name);
+        }
+    }
+    for (int i = 0; i < PB_COUNT; ++i) {
+        if (text[i].empty() && (S.menuBackMask & (1u << i))) text[i] = "Menu back";
+        if (i >= PB_DUP) continue;  // the D-pad gets one callout below
+        if (!text[i].empty()) out.callouts.push_back({i, text[i]});
+    }
+    std::string dpad;
+    for (int i = PB_DUP; i <= PB_DRIGHT; ++i)
+        if (!text[i].empty() && dpad.find(text[i]) == std::string::npos) dpad += (dpad.empty() ? "" : " / ") + text[i];
+    if (S.dpad) dpad = dpad.empty() ? "Move" : "Move / " + dpad;
+    if (!dpad.empty()) out.callouts.push_back({PadLayout::kDPad, dpad});
+    if (S.leftStick) out.callouts.push_back({PadLayout::kLeftStick, "Move"});
+    const char* ini = g_iniPath.c_str();
+    if (GetPrivateProfileIntA("Camera", "Enabled", 1, ini) && GetPrivateProfileIntA("Camera", "RightStick", 1, ini))
+        out.callouts.push_back({PadLayout::kRightStick, "Camera"});
+    return true;
+}
+
 bool GetRightStick(float& x, float& y) {
     if (!g_rightValid || g_slot < 0) return false;
     x = g_rightX;
@@ -887,6 +926,7 @@ bool GetRightStick(float& x, float& y) {
 }
 
 bool Install(const std::string& iniPath) {
+    g_iniPath = iniPath;
     LoadSettings(iniPath);
     for (const Binding& b : g_bindings) {
         std::string list;
@@ -930,6 +970,7 @@ bool Install(const std::string& iniPath) {
         !HookOne(kKeyName, kKeyNamePrologue, sizeof(kKeyNamePrologue), reinterpret_cast<void*>(&Hook_KeyName),
                  reinterpret_cast<void**>(&g_origKeyName), "key name"))
         LOG("Controller: pad button names in hints unavailable");
+    if (!padscreen::Install(iniPath)) LOG("Controller: controller picture screen unavailable");
     LOG("Controller: hooks installed (rumble hooks %s)", ok ? "ok" : "partially failed");
     return true;
 }
