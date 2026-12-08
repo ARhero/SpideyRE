@@ -42,8 +42,8 @@ const uint8_t kConfigScreenPrologue[] = {0x6A, 0xFF, 0x68, 0xA6, 0xAC, 0x53, 0x0
 constexpr uintptr_t kFrameA = 0x00430880;      // per-frame setup calls, in the menus' order
 constexpr uintptr_t kFrameB = 0x00430630;
 constexpr uintptr_t kFrameC = 0x004553E0;
-constexpr uintptr_t kBeginFrame = 0x00505E00;  // (1, -1) unless kAltRenderer
-constexpr uintptr_t kEndFrameAlt = 0x00506160; // (1) when kAltRenderer
+constexpr uintptr_t kBeginFrame = 0x00505E00;  // (1, -1): opens the scene (BeginScene), sets kInScene
+constexpr uintptr_t kEndFrame = 0x00506160;    // (1): closes the scene (EndScene, present), clears kInScene
 constexpr uintptr_t kPadUpdate = 0x00505720;
 constexpr uintptr_t kAfterPad = 0x0048EA90;
 constexpr uintptr_t kCheckTriggers = 0x0050C180;  // char __cdecl(u32 mask, int, int)
@@ -53,7 +53,7 @@ constexpr uintptr_t kPresent = 0x00430680;
 constexpr uintptr_t kPumpMessages = 0x00515480;  // Windows message pump
 constexpr uintptr_t kSoundUpdate = 0x00479470;    // (&0x661100)
 constexpr uintptr_t kSoundState = 0x00661100;
-constexpr uintptr_t kAltRenderer = 0x00AC08C4;    // u8
+constexpr uintptr_t kInScene = 0x00AC08C4;        // u8, a scene is open (set by 0x505E00, cleared by 0x506160)
 constexpr uintptr_t kQuit = 0x0054D38C;           // u32, set when the game is closing
 constexpr uintptr_t kFrameCounter = 0x006B4CA0;
 constexpr uintptr_t kBackPressed = 0x00661121;    // u8, cleared by menus on back
@@ -669,12 +669,14 @@ void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
         Fn<VoidFn>(kFrameB)();
         Fn<VoidFn>(kFrameC)();
         const uint32_t frame = game::Ref<uint32_t>(kFrameCounter);
-        const bool alt = game::Ref<uint8_t>(kAltRenderer) != 0;
-        if (!alt) Fn<Int2Fn>(kBeginFrame)(1, -1);
+        // Open the scene if none is open, and close it below once drawn: one scene per presented
+        // frame. (Reading the flag only before opening it left every other scene unclosed, so each
+        // presented image held two passes: two titles and a doubled, too-bright title strip.)
+        if (game::Ref<uint8_t>(kInScene) == 0) Fn<Int2Fn>(kBeginFrame)(1, -1);
         Fn<VoidFn>(kDrawBackground)();
         if (game::Ref<int32_t>(kSoftwareRenderer) == 0) DrawPicture(tex);
         DrawOverlay(ov, titleX);
-        if (alt) Fn<IntFn>(kEndFrameAlt)(1);
+        if (game::Ref<uint8_t>(kInScene) != 0) Fn<IntFn>(kEndFrame)(1);
         titleX = Fn<EaseFn>(kEase)(titleX, 0xC8);  // keyboard screen: 0x50D2F0
         Fn<VoidFn>(kPadUpdate)();
         if (game::Ref<uint32_t>(kQuit) != 0) return;
