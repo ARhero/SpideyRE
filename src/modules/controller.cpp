@@ -56,6 +56,7 @@ constexpr size_t kOffNextItem = 0x20;               // CItem::mNextItem
 constexpr size_t kOffHealth = 0xE2;                 // CBody::mHealth (i16)
 constexpr size_t kOffMaxHealth = 0xEF0;             // CPlayer::mMaxHealth (i32)
 constexpr uintptr_t kDrawCursor = 0x0050C470;      // void __cdecl(): draws lti\cursor.bmp at the menu mouse spot
+constexpr uintptr_t kMouseOn = 0x0050A990;         // u32 __cdecl(): menu cursor flag 0xAC0A0C (cursor draws only)
 constexpr uintptr_t kCursorX = 0x00AC0900;         // menu mouse position (int), moved by 0x50A8A0
 constexpr uintptr_t kCursorY = 0x00AC0904;
 constexpr uintptr_t kJoyButtonCount = 0x006B7A58;  // u32, set by the DI joystick enum at startup; Options shows
@@ -77,6 +78,7 @@ const uint8_t kFFStartPrologue[] = {0x68, 0x00, 0x00, 0xA0, 0x40, 0x68, 0xD0, 0x
 const uint8_t kFFStopPrologue[] = {0xE8, 0x1B, 0x51, 0x00, 0x00, 0x33, 0xC0, 0xC3};
 const uint8_t kIsKeyPressedPrologue[] = {0x8B, 0x44, 0x24, 0x08, 0x85, 0xC0, 0x74, 0x17};
 const uint8_t kDrawCursorPrologue[] = {0xF6, 0x05, 0x8C, 0x98, 0xE0, 0x02, 0x10};  // test byte [0x2E0988C],0x10
+const uint8_t kMouseOnPrologue[] = {0xA1, 0x0C, 0x0A, 0xAC, 0x00, 0x25, 0xFF, 0x00, 0x00, 0x00, 0xC3};  // mov eax,[0xAC0A0C]; and eax,0xFF; ret
 const uint8_t kKeyNamePrologue[] = {0x8B, 0x44, 0x24, 0x04, 0x56, 0x25, 0xFF, 0x00, 0x00, 0x00};
 
 // ---------------------------------------------------------------- XInput (loaded at runtime)
@@ -769,15 +771,32 @@ uint32_t __cdecl Hook_IsKeyPressed(uint32_t key, int justPressed) {
 using DrawCursorFn = void(__cdecl*)();
 DrawCursorFn g_origDrawCursor = nullptr;
 
-void __cdecl Hook_DrawCursor() {
+// True while the cursor should stay hidden: the pad was the last input and the mouse has not
+// moved since.
+bool CursorHidden() {
     const int cx = game::Ref<int>(kCursorX), cy = game::Ref<int>(kCursorY);
     if (cx != g_lastCursorX || cy != g_lastCursorY) {
         g_lastCursorX = cx;
         g_lastCursorY = cy;
         SetPadInputLast(false);
     }
-    if (g_slot >= 0 && g_padInputLast) return;
+    return g_slot >= 0 && g_padInputLast;
+}
+
+void __cdecl Hook_DrawCursor() {
+    if (CursorHidden()) return;
     g_origDrawCursor();
+}
+
+// "Is the menu cursor on" (0x50A990, returns the flag byte 0xAC0A0C). Its only callers are cursor
+// draws: 0x50C470 above, and the keyboard config (0x50CE70) and display options (0x50D9B0) screens,
+// which draw the cursor themselves. Answer "off" while the pad is in use, so it hides there too.
+using MouseOnFn = uint32_t(__cdecl*)();
+MouseOnFn g_origMouseOn = nullptr;
+
+uint32_t __cdecl Hook_MouseOn() {
+    if (CursorHidden()) return 0;
+    return g_origMouseOn();
 }
 
 // Hints in the levels are PlayStation texts ("?? to fire webs") that 0x4E0210 rewrites with the
@@ -977,6 +996,9 @@ bool Install(const std::string& iniPath) {
                      reinterpret_cast<void*>(&Hook_DrawCursor), reinterpret_cast<void**>(&g_origDrawCursor),
                      "menu cursor draw"))
             LOG("Controller: menu cursor hiding unavailable");
+        if (!HookOne(kMouseOn, kMouseOnPrologue, sizeof(kMouseOnPrologue), reinterpret_cast<void*>(&Hook_MouseOn),
+                     reinterpret_cast<void**>(&g_origMouseOn), "menu cursor flag"))
+            LOG("Controller: cursor hiding on the keyboard config and display options screens unavailable");
     }
     if (S.hintButtonNames &&
         !HookOne(kKeyName, kKeyNamePrologue, sizeof(kKeyNamePrologue), reinterpret_cast<void*>(&Hook_KeyName),
