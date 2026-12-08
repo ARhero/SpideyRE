@@ -153,6 +153,8 @@ struct Settings {
     bool hintButtonNames = true;   // in-game hints name pad buttons instead of keyboard keys
     int buttonStyle = 0;           // hint button names: 0 auto-detect, 1 Xbox, 2 PlayStation
     bool playStationPads = true;   // read DualShock 4 / DualSense directly when there's no XInput pad
+    int menuRepeatDelay = 400;     // ms a direction is held before menus start repeating it (0 = never)
+    int menuRepeatRate = 120;      // ms between repeats after that
 } S;
 
 std::string Trim(std::string s) {
@@ -201,6 +203,10 @@ void LoadSettings(const std::string& iniPath) {
     GetPrivateProfileStringA("Controller", "StickMode", "8way", buf, sizeof(buf), ini);
     S.stick8Way = _stricmp(Trim(buf).c_str(), "raw") != 0;
     S.triggerThreshold = ReadFloat("Controller", "TriggerThreshold", S.triggerThreshold, ini);
+    S.menuRepeatDelay = static_cast<int>(GetPrivateProfileIntA("Controller", "MenuRepeatDelay", S.menuRepeatDelay, ini));
+    S.menuRepeatRate = static_cast<int>(GetPrivateProfileIntA("Controller", "MenuRepeatRate", S.menuRepeatRate, ini));
+    if (S.menuRepeatDelay < 0) S.menuRepeatDelay = 0;
+    if (S.menuRepeatRate < 30) S.menuRepeatRate = 30;
     S.leftStick = GetPrivateProfileIntA("Controller", "LeftStickMovesSpidey", 1, ini) != 0;
     S.dpad = GetPrivateProfileIntA("Controller", "DPadMovesSpidey", 1, ini) != 0;
     S.rumble = GetPrivateProfileIntA("Controller", "Rumble", 1, ini) != 0;
@@ -652,6 +658,11 @@ FFFn g_origFFStop = nullptr;
 // Last stick / D-pad values handed to the game (kUnset: hand over the next ones whatever they are).
 constexpr int kUnset = 0x7FFFFFFF;
 int g_sentX = kUnset, g_sentY = kUnset, g_sentPov = kUnset;
+// Held-direction auto-repeat for menus: the direction held (D-pad hat, else stick quadrant bits),
+// and when it next repeats.
+int g_holdDir = -1;
+DWORD g_nextRepeat = 0;
+constexpr uintptr_t kStickFreeze = 0x00AC0A18;  // u8: stick directions ignored until centred (menu latch)
 
 int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     XINPUT_STATE st{};
@@ -701,6 +712,29 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     if (ax != g_sentX) *x = g_sentX = ax;
     if (ay != g_sentY) *y = g_sentY = ay;
     if (newPov != g_sentPov) *pov = g_sentPov = newPov;
+    // Auto-repeat: while one direction stays held, undo the menus' latch after MenuRepeatDelay and
+    // then every MenuRepeatRate, so it counts as a fresh press. In play nothing latches, so this
+    // changes nothing there.
+    {
+        int dir = newPov;
+        if (dir == -1) {
+            int bits = 0;
+            if (ax < -250) bits |= 4;
+            if (ax > 250) bits |= 8;
+            if (ay < -250) bits |= 1;
+            if (ay > 250) bits |= 2;
+            dir = bits ? 100000 + bits : -1;
+        }
+        const DWORD now = GetTickCount();
+        if (dir != g_holdDir) {
+            g_holdDir = dir;
+            g_nextRepeat = now + static_cast<DWORD>(S.menuRepeatDelay);
+        } else if (dir != -1 && S.menuRepeatDelay > 0 && static_cast<int>(now - g_nextRepeat) >= 0) {
+            g_nextRepeat = now + static_cast<DWORD>(S.menuRepeatRate);
+            if (newPov != -1) *pov = newPov;
+            else game::Ref<uint8_t>(kStickFreeze) = 0;
+        }
+    }
 
     // Which DirectInput button indices should be down this poll.
     bool want[kNumButtons] = {};
