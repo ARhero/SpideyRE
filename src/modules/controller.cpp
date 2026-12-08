@@ -649,6 +649,10 @@ ActuatorFn g_origActuator = nullptr;
 FFFn g_origFFStart = nullptr;
 FFFn g_origFFStop = nullptr;
 
+// Last stick / D-pad values handed to the game (kUnset: hand over the next ones whatever they are).
+constexpr int kUnset = 0x7FFFFFFF;
+int g_sentX = kUnset, g_sentY = kUnset, g_sentPov = kUnset;
+
 int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     XINPUT_STATE st{};
     const bool active = game::Ref<uint32_t>(kAppActive) != 0;
@@ -662,6 +666,7 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     }
     if (!g_wasActive) {
         SetPadInputLast(true);  // pad just connected: assume it's what you'll use
+        g_sentX = g_sentY = g_sentPov = kUnset;
     }
     g_wasActive = true;
     // A key pressed this poll (DXINPUT_PollKeyboard marks it 0xFF) switches hints/cursor to keyboard.
@@ -688,9 +693,14 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     const uint32_t mask = active ? PadMask(st) : 0;
     int ax = 0, ay = 0;
     if (active && S.leftStick) StickToAxes(st.Gamepad.sThumbLX, st.Gamepad.sThumbLY, ax, ay);
-    *x = ax;
-    *y = ay;
-    *pov = (active && S.dpad) ? DPadToPov(mask) : -1;
+    // Like DirectInput's buffered events, write the stick and D-pad only when they change. Menus
+    // take one step per press by "latching" (0x50A9B0: hat = -1, freeze the stick until centred);
+    // writing the held D-pad back every poll undid that, so a normal press stepped two or three
+    // times.
+    const int newPov = (active && S.dpad) ? DPadToPov(mask) : -1;
+    if (ax != g_sentX) *x = g_sentX = ax;
+    if (ay != g_sentY) *y = g_sentY = ay;
+    if (newPov != g_sentPov) *pov = g_sentPov = newPov;
 
     // Which DirectInput button indices should be down this poll.
     bool want[kNumButtons] = {};
@@ -709,7 +719,7 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
     for (int i = 0; i < kNumButtons; ++i) SetButtonState(states, i, want[i]);
 
     if (S.logInput && mask != g_prevPadMask) {
-        LOG("Controller: buttons 0x%04X stick(%d,%d) pov %d", mask, ax, ay, *pov);
+        LOG("Controller: buttons 0x%04X stick(%d,%d) pov %d", mask, ax, ay, newPov);
     }
     UpdateNameEntry(mask, g_prevPadMask);
     if ((mask & ~g_prevPadMask) != 0 || ax != 0 || ay != 0) SetPadInputLast(true);
