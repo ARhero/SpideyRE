@@ -68,8 +68,8 @@ constexpr uintptr_t kDxResY = 0x006B78E8;
 // Shell 2D drawing, all in the 512x240 virtual space (queued, drawn at the end of the frame).
 constexpr uintptr_t kDrawBackground = 0x0048DA90;  // Shell_DrawBackground: menubg, full screen
 constexpr uintptr_t kTitleBar = 0x0048D9C0;     // Shell_DrawTitleBar(x, y, text, 1, 0, 0x96, -0x15, 0x1d)
-constexpr uintptr_t kEase = 0x0047A570;         // int (current, target): the title's slide-in
-constexpr uintptr_t kFontReset = 0x0047A370;    // menu font sp_fnt00.fnt, default depth
+constexpr uintptr_t kFontReset = 0x0047A370;    // menu font sp_fnt00.fnt, size 0x100
+constexpr uintptr_t kTextSize = 0x00458620;     // (u16) text scale = size/0x200 (font +0x34 = size << 3)
 constexpr uintptr_t kTextAlign = 0x00458610;    // (u8) 0 centre, 1 left, 2 right
 constexpr uintptr_t kTextColour = 0x00458640;   // (r, g, b, 0); 0x80 = full
 constexpr uintptr_t kTextShadow = 0x00458670;   // (r, g, b)
@@ -87,7 +87,7 @@ using TrigFn = char(__cdecl*)(uint32_t, int, int);
 using PtrFn = void(__cdecl*)(void*);
 using ConfigFn = void(__cdecl*)(char);
 using TitleFn = void(__cdecl*)(int, int, const char*, int, int, int, int, int);
-using EaseFn = int(__cdecl*)(int, int);
+using SizeFn = void(__cdecl*)(int);
 using AlignFn = void(__cdecl*)(int);
 using ColourFn = void(__cdecl*)(int, int, int, int);
 using ShadowFn = void(__cdecl*)(int, int, int);
@@ -378,11 +378,13 @@ void Spread(std::vector<float>& y, float gap, float top, float bottom) {
 // The labels, boxes and title are drawn by the game itself (menu font sp_fnt00.fnt and the blue
 // menu-box band), in its 512x240 virtual space; the picture only has the pad and the lines.
 struct GameText {
-    float x, y;        // virtual px; y is the line the text sits on (glyphs span about y-11 .. y+1)
+    float x, y;        // virtual px; y is where the middle of the text goes
     std::string text;
     int align;         // 0 centre, 1 left, 2 right (the game's own values)
     int colour;        // 0 menu item, 1 white
     bool boxed;        // own menu box sized to the text
+    float avail = 0;   // widest it may be, virtual px (0: no limit); all limited labels share one size
+    int size = 0;      // text size (0x100 = the menus' own); 0: the shared label size
 };
 struct GameBox {
     float x, y, w, h;  // virtual px
@@ -392,7 +394,8 @@ struct Overlay {
     std::vector<GameBox> boxes;
 };
 constexpr float kVX = 512.0f / kW, kVY = 240.0f / kH;  // picture px -> virtual px
-constexpr float kTextDrop = 5.0f;  // virtual px from a line's y to the text's y, so the text centres on it
+// The menu font stands on its y: glyphs reach up about 15 virtual px at size 0x100 (0.5 scale).
+constexpr float kGlyphHeight = 15.0f;
 
 std::string Lower(const std::string& s) {
     std::string o = s;
@@ -474,7 +477,7 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay
             g.DrawLines(&line, pts.data(), static_cast<INT>(pts.size()));
             Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
             const float tx = side == 0 ? col * kVX - 10 : col * kVX + 10;
-            ov.texts.push_back({tx, ys[i] * kVY + kTextDrop, r.label, side == 0 ? 2 : 1, 0, false});
+            ov.texts.push_back({tx, ys[i] * kVY, r.label, side == 0 ? 2 : 1, 0, false, side == 0 ? 96.0f : 94.0f});
         }
         // A band behind each run of neighbouring rows, ending where the lines meet it.
         const float bx = side == 0 ? 10.0f : col * kVX + 4, bw = side == 0 ? col * kVX - 4 - bx : 502.0f - bx;
@@ -504,13 +507,17 @@ bool Render(const controller::PadLayout& L, std::vector<uint32_t>& argb, Overlay
         Circle(g, dot, nullptr, pts[0].X, pts[0].Y, 4.5f);
         const bool l = r.e.x < cx;
         const float tx = l ? vx * kVX + 6 : vx * kVX - 6;
-        ov.texts.push_back({tx, lineTop * kVY - 6, r.label, l ? 2 : 1, 0, true});
+        ov.texts.push_back({tx, lineTop * kVY - 12, r.label, l ? 2 : 1, 0, true, 100.0f});
     }
 
     const std::string back = L.playstation ? "circle" : "b";
-    ov.texts.push_back({256, 207, Lower(L.name), 0, 1, false});
-    ov.texts.push_back({256, 219, "change buttons in spideymod.ini", 0, 0, false});
-    ov.texts.push_back({256, 231, back + " or esc: back", 0, 0, false});
+    // The menu font has no brackets: "DualShock 4 (USB)" becomes "dualshock 4 usb".
+    std::string name;
+    for (char c : Lower(L.name))
+        if (c != '(' && c != ')') name += c;
+    ov.texts.push_back({256, 200, name, 0, 1, false, 0, 0xB0});
+    ov.texts.push_back({256, 213, "change buttons in spideymod.ini", 0, 0, false, 0, 0xB0});
+    ov.texts.push_back({256, 226, back + " or esc: back", 0, 0, false, 0, 0xB0});
 
     BitmapData d{};
     Rect all(0, 0, kW, kH);
@@ -608,16 +615,28 @@ void DrawPicture(IDirectDrawSurface7* tex) {
 }
 
 // The title, menu boxes and labels, with the game's own menu drawing.
-void DrawOverlay(const Overlay& ov, int titleX) {
-    Fn<TitleFn>(kTitleBar)(titleX, 0x19, "controller", 1, 0, 0x96, -0x15, 0x1d);
+void DrawOverlay(const Overlay& ov) {
+    Fn<TitleFn>(kTitleBar)(0x80, 0x19, "controller", 1, 0, 0x96, -0x15, 0x1d);
     Fn<VoidFn>(kFontReset)();
+    // One size for all the labels: the menus' own, or smaller so the longest still fits.
+    int labelSize = 0x100;
+    Fn<SizeFn>(kTextSize)(0x100);
+    for (const GameText& t : ov.texts) {
+        if (t.avail <= 0) continue;
+        const int w = Fn<WidthFn>(kTextWidth)(t.text.c_str());
+        if (w > t.avail) labelSize = std::min(labelSize, int(0x100 * t.avail / w));
+    }
+    labelSize = std::max(labelSize, 0x90);
     for (const GameBox& b : ov.boxes)
         Fn<BoxFn>(kMenuBox)(int(b.x + 0.5f), int(b.y + 0.5f), int(b.w + 0.5f), int(b.h + 0.5f), 1, 0, 0, 0);
     for (const GameText& t : ov.texts) {
+        const int size = t.size ? t.size : labelSize;
+        const float h = kGlyphHeight * size / 0x100;
+        Fn<SizeFn>(kTextSize)(size);
         if (t.boxed) {
             const int w = Fn<WidthFn>(kTextWidth)(t.text.c_str());
             const int x = t.align == 2 ? int(t.x) - w : t.align == 1 ? int(t.x) : int(t.x) - w / 2;
-            Fn<BoxFn>(kMenuBox)(x - 2, int(t.y) - 14, w + 4, 18, 1, 0, 0, 0);
+            Fn<BoxFn>(kMenuBox)(x - 2, int(t.y - h / 2 - 3), w + 4, int(h + 6), 1, 0, 0, 0);
         }
         Fn<AlignFn>(kTextAlign)(t.align);
         if (t.colour == 1) {
@@ -627,15 +646,15 @@ void DrawOverlay(const Overlay& ov, int titleX) {
             Fn<ColourFn>(kTextColour)(0x45, 0x3C, 0x6B, 0);  // the menus' item colours
             Fn<ShadowFn>(kTextShadow)(0x28, 0x23, 0x3E);
         }
-        Fn<TextFn>(kDrawText)(int(t.x + 0.5f), int(t.y + 0.5f), t.text.c_str(), 0, 0x1000);
+        Fn<TextFn>(kDrawText)(int(t.x + 0.5f), int(t.y + h / 2 + 0.5f), t.text.c_str(), 0, 0x1000);
     }
     Fn<AlignFn>(kTextAlign)(0);
+    Fn<VoidFn>(kFontReset)();
 }
 
 // ---------------------------------------------------------------- screen
 void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
     bool done = false;
-    int titleX = 0;
     while (!done) {
         Fn<VoidFn>(kFrameA)();
         Fn<VoidFn>(kFrameB)();
@@ -645,8 +664,7 @@ void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
         if (!alt) Fn<Int2Fn>(kBeginFrame)(1, -1);
         Fn<VoidFn>(kDrawBackground)();
         if (game::Ref<int32_t>(kSoftwareRenderer) == 0) DrawPicture(tex);
-        DrawOverlay(ov, titleX);
-        titleX = Fn<EaseFn>(kEase)(titleX, 0x80);
+        DrawOverlay(ov);
         if (alt) Fn<IntFn>(kEndFrameAlt)(1);
         Fn<VoidFn>(kPadUpdate)();
         if (game::Ref<uint32_t>(kQuit) != 0) return;

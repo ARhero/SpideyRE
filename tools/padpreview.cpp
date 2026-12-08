@@ -43,24 +43,27 @@ void DrawOverlayStandIn(Graphics& g, const padscreen::Overlay& ov) {
     for (const auto& b : ov.boxes) box(b.x, b.y, b.w, b.h);
     // Title bar, as the game draws it sliding in to x = 0x80.
     box(0, 4, 128 + 50, 0x1d);
+    Font titleFont(&fam, 15.0f / kVY, FontStyleBold, UnitPixel);
     for (const auto& t : ov.texts) {
         std::wstring w(t.text.begin(), t.text.end());
+        const float h = padscreen::kGlyphHeight * (t.size ? t.size : 0xC0) / 0x100;  // labels: a typical fitted size
+        Font font(&fam, h / kVY, FontStyleBold, UnitPixel);
         RectF r;
         g.MeasureString(w.c_str(), -1, &font, PointF(0, 0), &r);
         const float wv = r.Width * kVX;
-        if (t.boxed) box(t.align == 2 ? t.x - wv - 2 : t.x - 2, t.y - 14, wv + 4, 18);
+        if (t.boxed) box(t.align == 2 ? t.x - wv - 2 : t.x - 2, t.y - h / 2 - 3, wv + 4, h + 6);
         StringFormat f;
         f.SetAlignment(t.align == 0 ? StringAlignmentCenter : t.align == 1 ? StringAlignmentNear : StringAlignmentFar);
         f.SetLineAlignment(StringAlignmentCenter);
         SolidBrush b(t.colour == 1 ? Color(255, 255, 255, 255) : Color(255, 138, 120, 214));
-        g.DrawString(w.c_str(), -1, &font, PointF(t.x / kVX, (t.y - 5) / kVY), &f, &b);
+        g.DrawString(w.c_str(), -1, &font, PointF(t.x / kVX, t.y / kVY), &f, &b);
     }
     std::wstring title = L"controller";
     StringFormat f;
     f.SetAlignment(StringAlignmentCenter);
     f.SetLineAlignment(StringAlignmentCenter);
     SolidBrush white(Color(255, 255, 255, 255));
-    g.DrawString(title.c_str(), -1, &font, PointF(128 / kVX, (0x19 - 5) / kVY), &f, &white);
+    g.DrawString(title.c_str(), -1, &titleFont, PointF(128 / kVX, (0x19 - 7) / kVY), &f, &white);
 }
 
 int main(int argc, char** argv) {
