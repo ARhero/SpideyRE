@@ -72,6 +72,21 @@ constexpr uintptr_t kOptionsSelectRet = 0x0050DCFD;
 constexpr uintptr_t kOptionsBackRet = 0x0050DF07;
 constexpr uintptr_t kSetMouseBounds = 0x0050A6B0;  // cdecl(minX, minY, maxX, maxY)
 constexpr uintptr_t kSetMousePos = 0x0050A700;     // cdecl(x, y)
+// Screen size item: "next size" (0x500E20) is taken whenever left/right is held and left is not,
+// without the latching CheckTriggers(right) the other items use. Keyboard keys only count on the
+// frame they go down, but a pad direction counts while held, so holding right stepped every frame.
+// After that call, latch the pad (0x50A9B0) as CheckTriggers would.
+constexpr uintptr_t kNextMode = 0x00500E20;        // char cdecl(int* w, int* h, int bpp, int, int)
+constexpr uintptr_t kNextModeSizeRet = 0x0050DE8D;  // the screen size item's call
+constexpr uintptr_t kPadLatch = 0x0050A9B0;
+const uint8_t kNextModePrologue[] = {0x83, 0xEC, 0x0C, 0x53, 0x55, 0x56, 0x57};
+using NextModeFn = char(__cdecl*)(int*, int*, int, int, int);
+NextModeFn g_origNextMode = nullptr;
+char __cdecl Hook_NextMode(int* w, int* h, int bpp, int a, int b) {
+    const char r = g_origNextMode(w, h, bpp, a, b);
+    if (reinterpret_cast<uintptr_t>(_ReturnAddress()) == kNextModeSizeRet) reinterpret_cast<void(__cdecl*)()>(kPadLatch)();
+    return r;
+}
 constexpr uintptr_t kShellMouseMaxY = 0x004A1AB7;  // push imm32 operands
 constexpr uintptr_t kShellMouseMaxX = 0x004A1ABC;
 constexpr uintptr_t kShellMousePosY = 0x004A1ACA;
@@ -320,6 +335,8 @@ bool Install(const std::string& iniPath) {
                       reinterpret_cast<void*>(&Hook_SetDisplayOptions),
                       reinterpret_cast<void**>(&g_origSetDisplayOptions), "DXINIT_SetDisplayOptions");
     }
+    ok &= HookOne(kNextMode, kNextModePrologue, sizeof(kNextModePrologue), reinterpret_cast<void*>(&Hook_NextMode),
+                  reinterpret_cast<void**>(&g_origNextMode), "display options next screen size");
     ok &= widemenu::Install(iniPath);
     return ok;
 }
