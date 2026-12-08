@@ -55,6 +55,9 @@ constexpr uintptr_t kBaddyList = 0x0056E990;        // CBaddy* list head, linked
 constexpr size_t kOffNextItem = 0x20;               // CItem::mNextItem
 constexpr size_t kOffHealth = 0xE2;                 // CBody::mHealth (i16)
 constexpr size_t kOffMaxHealth = 0xEF0;             // CPlayer::mMaxHealth (i32)
+constexpr uintptr_t kDrawCursor = 0x0050C470;      // void __cdecl(): draws lti\cursor.bmp at the menu mouse spot
+constexpr uintptr_t kCursorX = 0x00AC0900;         // menu mouse position (int), moved by 0x50A8A0
+constexpr uintptr_t kCursorY = 0x00AC0904;
 constexpr uint32_t kDikEscape = 0x01;
 constexpr uint32_t kDikReturn = 0x1C;
 constexpr uint32_t kUnbound = 0x4000;
@@ -66,6 +69,7 @@ const uint8_t kActuatorPrologue[] = {0x8B, 0x4C, 0x24, 0x04, 0x8B, 0x44, 0x24, 0
 const uint8_t kFFStartPrologue[] = {0x68, 0x00, 0x00, 0xA0, 0x40, 0x68, 0xD0, 0x07, 0x00, 0x00};
 const uint8_t kFFStopPrologue[] = {0xE8, 0x1B, 0x51, 0x00, 0x00, 0x33, 0xC0, 0xC3};
 const uint8_t kIsKeyPressedPrologue[] = {0x8B, 0x44, 0x24, 0x08, 0x85, 0xC0, 0x74, 0x17};
+const uint8_t kDrawCursorPrologue[] = {0xF6, 0x05, 0x8C, 0x98, 0xE0, 0x02, 0x10};  // test byte [0x2E0988C],0x10
 
 // ---------------------------------------------------------------- XInput (loaded at runtime)
 using XInputGetStateFn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
@@ -134,6 +138,7 @@ struct Settings {
     float hitRumbleStrength = 1.0f;
     uint32_t menuConfirmMask = 0;  // pad buttons that also count as the Enter key (intros, title, menus)
     uint32_t menuBackMask = 0;     // pad buttons that also count as the Esc key
+    bool hideMenuCursor = true;    // hide the menu mouse cursor after pad input until the mouse moves
 } S;
 
 std::string Trim(std::string s) {
@@ -194,6 +199,7 @@ void LoadSettings(const std::string& iniPath) {
     S.menuConfirmMask = ParseButtons(buf, "MenuConfirm");
     GetPrivateProfileStringA("Controller", "MenuBack", "Back", buf, sizeof(buf), ini);
     S.menuBackMask = ParseButtons(buf, "MenuBack");
+    S.hideMenuCursor = GetPrivateProfileIntA("Controller", "HideMenuCursor", 1, ini) != 0;
 
     g_bindings.clear();
     for (const ActionDef& a : kActions) {
@@ -224,6 +230,9 @@ uint8_t g_enterState = 0, g_escState = 0;
 // Right stick, -1..1 (up = +y), published for the camera module.
 float g_rightX = 0.0f, g_rightY = 0.0f;
 bool g_rightValid = false;
+// Menu cursor: hidden once the pad is used, shown again as soon as the mouse moves it.
+bool g_padInputLast = false;
+int g_lastCursorX = 0, g_lastCursorY = 0;
 
 uint8_t NextKeyState(uint8_t prev, bool down) {
     const bool was = (prev & 0x7F) != 0;
@@ -594,6 +603,7 @@ int __cdecl Hook_PollController(int* x, int* y, int* pov) {
         LOG("Controller: buttons 0x%04X stick(%d,%d) pov %d", mask, ax, ay, *pov);
     }
     UpdateNameEntry(mask, g_prevPadMask);
+    if ((mask & ~g_prevPadMask) != 0 || ax != 0 || ay != 0) g_padInputLast = true;
     g_prevPadMask = mask;
     g_enterState = NextKeyState(g_enterState, (mask & S.menuConfirmMask) != 0);
     g_escState = NextKeyState(g_escState, (mask & S.menuBackMask) != 0);
@@ -646,6 +656,22 @@ uint32_t __cdecl Hook_IsKeyPressed(uint32_t key, int justPressed) {
         LOG("Controller: pad stands in for %s (caller 0x%08X)", key == kDikReturn ? "Enter" : "Esc",
             static_cast<unsigned>(caller));
     return hit;
+}
+
+// Menu frames draw the mouse cursor sprite here. Skip it while the pad was the last input; any
+// mouse movement (the cursor position changes) brings it back.
+using DrawCursorFn = void(__cdecl*)();
+DrawCursorFn g_origDrawCursor = nullptr;
+
+void __cdecl Hook_DrawCursor() {
+    const int cx = game::Ref<int>(kCursorX), cy = game::Ref<int>(kCursorY);
+    if (cx != g_lastCursorX || cy != g_lastCursorY) {
+        g_lastCursorX = cx;
+        g_lastCursorY = cy;
+        g_padInputLast = false;
+    }
+    if (g_slot >= 0 && g_padInputLast) return;
+    g_origDrawCursor();
 }
 
 int __cdecl Hook_FFStart(int a, void* b) {
@@ -715,6 +741,14 @@ bool Install(const std::string& iniPath) {
                  reinterpret_cast<void*>(&Hook_IsKeyPressed), reinterpret_cast<void**>(&g_origIsKey),
                  "PCINPUT_IsKeyPressed"))
         LOG("Controller: menu Enter/Esc stand-ins unavailable");
+    if (S.hideMenuCursor) {
+        g_lastCursorX = game::Ref<int>(kCursorX);
+        g_lastCursorY = game::Ref<int>(kCursorY);
+        if (!HookOne(kDrawCursor, kDrawCursorPrologue, sizeof(kDrawCursorPrologue),
+                     reinterpret_cast<void*>(&Hook_DrawCursor), reinterpret_cast<void**>(&g_origDrawCursor),
+                     "menu cursor draw"))
+            LOG("Controller: menu cursor hiding unavailable");
+    }
     LOG("Controller: hooks installed (rumble hooks %s)", ok ? "ok" : "partially failed");
     return true;
 }

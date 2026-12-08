@@ -60,6 +60,9 @@ Controller Config screen. Without one, the game's original DirectInput handling 
 On the name screen (when saving, or entering a cheat) the D-pad types: Up/Down change the last
 letter (A-Z, 0-9, space), Right adds a letter, Left deletes one, A finishes and B cancels.
 
+In the menus the mouse cursor hides as soon as you press a pad button or move the stick, and comes
+back when you move the mouse (`HideMenuCursor=0` turns this off).
+
 ### Widescreen menu background
 
 The first time the main menu is shown, the mod builds a widescreen version of the menu background
