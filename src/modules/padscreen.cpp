@@ -50,14 +50,12 @@ constexpr uintptr_t kCheckTriggers = 0x0050C180;  // char __cdecl(u32 mask, int,
 constexpr uintptr_t kPlaySound = 0x00471C50;      // (id, 0x2000, 0)
 constexpr uintptr_t kVsync = 0x004E5D60;          // (frames)
 constexpr uintptr_t kPresent = 0x00430680;
-constexpr uintptr_t kPresentFirst = 0x004E5C10;
-constexpr uintptr_t kFrameEnd = 0x0050DF80;
+constexpr uintptr_t kPumpMessages = 0x00515480;  // Windows message pump
 constexpr uintptr_t kSoundUpdate = 0x00479470;    // (&0x661100)
 constexpr uintptr_t kSoundState = 0x00661100;
 constexpr uintptr_t kAltRenderer = 0x00AC08C4;    // u8
 constexpr uintptr_t kQuit = 0x0054D38C;           // u32, set when the game is closing
 constexpr uintptr_t kFrameCounter = 0x006B4CA0;
-constexpr uintptr_t kPresented = 0x005598B8;
 constexpr uintptr_t kBackPressed = 0x00661121;    // u8, cleared by menus on back
 constexpr uintptr_t kSetTexture = 0x00502F30;
 constexpr uintptr_t kSetBlendMode = 0x00502D60;   // 1 = alpha blend (SRCALPHA / INVSRCALPHA)
@@ -686,15 +684,13 @@ void RunScreen(IDirectDrawSurface7* tex, const Overlay& ov) {
             Fn<Int3Fn>(kPlaySound)(0x23, 0x2000, 0);
             done = true;
         }
-        if (game::Ref<uint32_t>(kFrameCounter) == frame) Fn<IntFn>(kVsync)(1);
-        game::Ref<uint32_t>(kPresented) = 0;
-        Fn<IntFn>(kVsync)(1);
+        // Pace exactly like the game's own controls screen (0x50CE70): present, pump
+        // messages, Sleep(10), then wait until two vblanks have passed since the frame
+        // began. An uneven 1-or-2 vblank wait made the sliding title judder and double.
         Fn<VoidFn>(kPresent)();
-        if (game::Ref<uint32_t>(kPresented) == 0) {
-            Fn<VoidFn>(kPresentFirst)();
-            game::Ref<uint32_t>(kPresented) = 1;
-        }
-        Fn<VoidFn>(kFrameEnd)();
+        Fn<VoidFn>(kPumpMessages)();
+        Sleep(10);
+        Fn<IntFn>(kVsync)(static_cast<int>(frame - game::Ref<uint32_t>(kFrameCounter)) + 2);
     }
     Fn<VoidFn>(kPresent)();
     Fn<PtrFn>(kSoundUpdate)(reinterpret_cast<void*>(kSoundState));
